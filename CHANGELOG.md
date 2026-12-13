@@ -2,6 +2,8 @@
 
 ## 1.1-dev (testing)
 
+- Detect existing managed installations and launch normal or demo mode directly from the installer without updating.
+
 - Add interactive APT installer for stable or testing, with isolated checkouts, launch commands, and optional location dependencies.
 
 - Add dedicated civil VHF airband screen and AM listening.
