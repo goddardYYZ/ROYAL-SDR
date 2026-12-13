@@ -67,6 +67,67 @@ class AirbandTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 airband.gps_fix()
 
+    def test_wifi_access_points(self):
+        scan = "\n".join(["00:11:22:33:44:55:25", "00:11:22:33:44:55:90",
+                          "10:11:22:33:44:55:60", "02:11:22:33:44:55:100",
+                          "01:11:22:33:44:55:99", "invalid"])
+        self.assertEqual(airband.wifi_access_points(scan),
+                         [{"macAddress": "00:11:22:33:44:55"},
+                          {"macAddress": "10:11:22:33:44:55"}])
+
+    def test_gps_preferred(self):
+        with patch("airband.gps_fix", return_value=(43.6, -79.6)), \
+             patch("airband.wifi_fix") as wifi:
+            self.assertEqual(airband.automatic_fix(allow_wifi=True), ((43.6, -79.6), "GPS"))
+            wifi.assert_not_called()
+
+    def test_wifi_fallback_and_consent(self):
+        with patch("airband.gps_fix", side_effect=RuntimeError("No GPS")) as gps, \
+             patch("airband.wifi_fix", return_value=((43.6, -79.6), 150)) as wifi:
+            with self.assertRaises(RuntimeError):
+                airband.automatic_fix()
+            with self.assertRaises(RuntimeError):
+                airband.automatic_fix(wifi_only=True)
+            wifi.assert_not_called()
+            self.assertEqual(airband.automatic_fix(allow_wifi=True),
+                             ((43.6, -79.6), "Wi-Fi (~150 m)"))
+            gps.reset_mock()
+            self.assertEqual(airband.automatic_fix(allow_wifi=True, wifi_only=True),
+                             ((43.6, -79.6), "Wi-Fi (~150 m)"))
+            gps.assert_not_called()
+
+    def test_wifi_request_and_coarse_rejection(self):
+        import json
+        from types import SimpleNamespace
+        scan = SimpleNamespace(stdout="00:11:22:33:44:55:90\n10:11:22:33:44:55:60\n")
+        with patch("airband.shutil.which", return_value="/usr/bin/nmcli"), \
+             patch("airband.subprocess.run", return_value=scan), \
+             patch("airband.urlopen") as open_url:
+            response = open_url.return_value.__enter__.return_value
+            response.read.return_value = b'{"location":{"lat":43.6,"lng":-79.6},"accuracy":150}'
+            self.assertEqual(airband.wifi_fix(), ((43.6, -79.6), 150))
+            request = open_url.call_args[0][0]
+            payload = json.loads(request.data)
+            self.assertEqual(request.full_url, airband.WIFI_URL)
+            self.assertFalse(payload["considerIp"])
+            self.assertFalse(payload["fallbacks"]["ipf"])
+            self.assertEqual(len(payload["wifiAccessPoints"]), 2)
+            response.read.return_value = b'{"location":{"lat":43.6,"lng":-79.6},"accuracy":150,"fallback":"ipf"}'
+            with self.assertRaises(RuntimeError):
+                airband.wifi_fix()
+            response.read.return_value = b'{"location":{"lat":43.6,"lng":-79.6},"accuracy":25000}'
+            with self.assertRaises(RuntimeError):
+                airband.wifi_fix()
+
+    def test_wifi_no_networks_no_request(self):
+        from types import SimpleNamespace
+        with patch("airband.shutil.which", return_value="/usr/bin/nmcli"), \
+             patch("airband.subprocess.run", return_value=SimpleNamespace(stdout="")), \
+             patch("airband.urlopen") as open_url:
+            with self.assertRaises(RuntimeError):
+                airband.wifi_fix()
+            open_url.assert_not_called()
+
     def test_demo(self):
         self.assertEqual(len(airband.demo_channels(0, 0, 100)), 5)
         self.assertEqual(airband.demo_channels(0, 0, 1), [])
