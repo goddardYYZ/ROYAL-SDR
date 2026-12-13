@@ -60,7 +60,7 @@ fi
 
 partial=0
 if ! decoder; then
-    candidate=$(apt-cache policy dump1090-mutability | awk '/Candidate:/ {print $2; exit}')
+    candidate=$(LC_ALL=C apt-cache policy dump1090-mutability | awk '/Candidate:/ {print $2; exit}')
     if [[ -n $candidate && $candidate != '(none)' ]]; then
         # A fresh decoder should not automatically take ownership of the dongle.
         printf 'dump1090-mutability dump1090-mutability/auto-start boolean false\n' |
@@ -116,6 +116,9 @@ if ! has paplay && ! has aplay && ! has play; then
     die 'No supported audio player available.'
 fi
 python3 "$target/royal_sdr.py" --version
+if [[ $branch == testing ]]; then
+    (cd "$target" && python3 -c 'import airband')
+fi
 
 printf '\n[4/4] Creating launch command...\n'
 mkdir -p "$bin"
