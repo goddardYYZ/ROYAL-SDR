@@ -269,7 +269,8 @@ class App:
         self.bins=[]; self.peaks=[]; self.floor=0; self.threshold=8; self.scan_sel=0; self.repeat=True; self.sweeps=0
         self.notice=''; self.notice_until=0; self.running=True; self.offset=0; self.next_tune=0; self.from_scan=False
         self.from_airband=False; self.air_rows=[]; self.air_sel=0; self.air_location=None
-        self.air_radius=100; self.air_status='G: GPS fix or L: manual coordinates'; self.air_label=''; self.air_source=''; self.air_busy=False; self.air_queue=queue.Queue()
+        self.air_radius=100; self.air_status='G: auto location, W: Wi-Fi, L: manual'; self.air_label=''; self.air_source=''; self.air_busy=False; self.air_queue=queue.Queue()
+        self.air_wifi_allowed=False; self.air_position_source=''
         self.colors={}; self.setup()
 
     def setup(self):
@@ -428,48 +429,71 @@ class App:
             else: self.tune(self.radio_mode,self.hz)
         elif k=='r': self.tune(self.radio_mode,self.hz)
 
-    def air_lookup(self, use_gps=False, location=None, refresh=False):
+    def air_wifi_consent(self):
+        if self.demo or self.air_wifi_allowed: return True
+        value=self.prompt('Allow Wi-Fi AP IDs to be sent to beaconDB this session? (y/N)','n')
+        self.air_wifi_allowed=value is not None and value.lower() in ('y','yes')
+        return self.air_wifi_allowed
+
+    def air_lookup(self, use_gps=False, location=None, refresh=False,
+                   wifi_only=False, allow_wifi=False, position_source=None):
         if self.air_busy:
             self.flash('A location lookup is already running.'); return
-        if not use_gps and location is None:
-            self.flash('Set a location with G or L first.'); return
+        if not (use_gps or wifi_only) and location is None:
+            self.flash('Set a location with G, W or L first.'); return
         self.air_busy=True
-        self.air_status='Getting GPS fix...' if use_gps else 'Looking up nearby frequencies...'
+        self.air_status='Getting GPS fix...' if use_gps else 'Scanning Wi-Fi...' if wifi_only else 'Looking up nearby frequencies...'
         radius=self.air_radius
+        prior_source=self.air_position_source
         def worker():
             loc=location
+            pos_source=position_source or prior_source
             try:
-                if use_gps: loc=(0.0,0.0) if self.demo else airband.gps_fix()
+                if use_gps or wifi_only:
+                    if self.demo:
+                        loc=(0.0,0.0); pos_source='DEMO Wi-Fi (~150 m)' if wifi_only else 'DEMO GPS'
+                    else:
+                        loc,pos_source=airband.automatic_fix(
+                            allow_wifi=allow_wifi, wifi_only=wifi_only,
+                            progress=lambda message: self.air_queue.put((message,)))
+                self.air_queue.put(('Looking up nearby frequencies...',))
                 if self.demo:
                     rows=airband.demo_channels(*loc,radius); source='SIMULATED DATA'
                 else:
                     directory,updated=airband.load_directory(refresh)
                     rows=airband.nearby(directory,*loc,radius)
                     source='OurAirports / cache '+time.strftime('%Y-%m-%d',time.localtime(updated))
-                self.air_queue.put((loc,rows,source,None))
+                self.air_queue.put((loc,rows,source,pos_source,None))
             except Exception as exc:
-                self.air_queue.put((loc,None,'',str(exc)))
+                self.air_queue.put((loc,None,'',pos_source,str(exc)))
         threading.Thread(target=worker,daemon=True).start()
 
     def air_update(self):
-        try: loc,rows,source,error=self.air_queue.get_nowait()
-        except queue.Empty: return
-        self.air_busy=False
-        if error:
-            if loc is not None and loc != self.air_location:
-                self.air_rows=[]; self.air_sel=0; self.air_source=''
-            if loc is not None: self.air_location=loc
-            self.air_status='Lookup failed: '+error
-        else:
-            self.air_location=loc; self.air_rows=rows; self.air_source=source; self.air_sel=0
-            self.air_status=f'{len(rows)} channels / {len(set(c["code"] for c in rows))} airports' if rows else 'No listed channels. Try a larger radius or update the database.'
+        while True:
+            try: event=self.air_queue.get_nowait()
+            except queue.Empty: return
+            if len(event)==1:
+                self.air_status=event[0]
+                continue
+            loc,rows,source,pos_source,error=event
+            self.air_busy=False
+            if error:
+                if loc is not None and loc != self.air_location:
+                    self.air_rows=[]; self.air_sel=0; self.air_source=''
+                if loc is not None:
+                    self.air_location=loc; self.air_position_source=pos_source
+                self.air_status='Lookup failed: '+error
+            else:
+                self.air_location=loc; self.air_rows=rows; self.air_source=source; self.air_sel=0
+                self.air_position_source=pos_source
+                self.air_status=f'{len(rows)} channels / {len(set(c["code"] for c in rows))} airports' if rows else 'No listed channels. Try a larger radius or update the database.'
 
     def air_page(self):
         self.header('CIVIL VHF AIRBAND','118-137 MHz AM / select a nearby airport channel or tune manually')
         location='Not set' if self.air_location is None else f'{self.air_location[0]:.4f}, {self.air_location[1]:.4f}'
-        self.put(7,3,f'Location: {location}    Radius: {self.air_radius} km','gold')
+        self.put(7,3,f'{self.air_position_source or "Location"}: {location}   Radius: {self.air_radius} km','gold')
         self.put(8,3,self.air_status,'muted')
-        self.put(9,3,self.air_source or 'GPSD or manual coordinates; first lookup downloads data.','muted')
+        self.put(9,3,self.air_source or 'GPS / Wi-Fi / manual; first lookup downloads airport data.','muted')
         self.put(10,3,'AIRPORT    DISTANCE  TYPE       FREQUENCY    NAME','muted')
         h,w=self.s.getmaxyx()
         count=max(1,h-17); start=max(0,self.air_sel-count+1)
@@ -478,7 +502,7 @@ class App:
         if self.air_rows:
             c=self.air_rows[self.air_sel]
             self.put(h-6,3,f'{c["code"]} / {c["description"]}','gold')
-        self.put(h-5,3,'G GPS  L Location  R Radius  U Update database  F Manual tune','muted')
+        self.put(h-5,3,'G Auto  W Wi-Fi  L Manual loc  R Radius  U Update  F Tune','muted')
         self.hint('Up/Down Select   Enter Listen   Esc Home   Q Quit')
 
     def air_listen(self,hz,label):
@@ -497,16 +521,20 @@ class App:
                     if not airband.LOW<=hz<airband.HIGH: raise ValueError('Use 118 to below 137 MHz.')
                     self.air_listen(hz,'Manual tuning')
                 except ValueError as exc: self.flash(str(exc))
-        elif k in ('g','l','r','u'):
+        elif k in ('g','w','l','r','u'):
             if self.air_busy: self.flash('A location lookup is already running.'); return
-            if k=='g': self.air_lookup(use_gps=True)
+            if k=='g':
+                self.air_lookup(use_gps=True,allow_wifi=self.air_wifi_consent())
+            elif k=='w':
+                if self.air_wifi_consent(): self.air_lookup(wifi_only=True,allow_wifi=True)
+                else: self.flash('Wi-Fi positioning declined. Use G or L.')
             elif k=='u': self.air_lookup(location=self.air_location,refresh=True)
             elif k=='l':
                 default='' if self.air_location is None else ', '.join(map(str,self.air_location))
                 value=self.prompt('Latitude, longitude (decimal degrees)',default)
                 if value is not None:
                     try:
-                        lat,lon=value.split(','); self.air_lookup(location=airband.coordinates(lat,lon))
+                        lat,lon=value.split(','); self.air_lookup(location=airband.coordinates(lat,lon),position_source='Manual')
                     except ValueError: self.flash('Enter valid latitude, longitude (e.g. 43.6, -79.6).')
             else:
                 value=self.prompt('Search radius in km (1-500)',self.air_radius)
