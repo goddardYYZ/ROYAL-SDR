@@ -8,7 +8,7 @@
 
 | Mode | Function |
 | --- | --- |
-| FM | Broadcast radio, favorites and audio controls |
+| FM | Stereo broadcast audio, RDS/RBDS station and song text, favorites and audio controls |
 | AM | Broadcast AM on compatible hardware and VHF airband |
 | ADS-B | Local 1090 MHz aircraft tracking |
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
@@ -29,7 +29,7 @@ bash royal-sdr-install.sh
 
 If curl is unavailable, download [install.sh](https://github.com/goddardYYZ/ROYAL-SDR/blob/testing/install.sh) from GitHub instead and run it with Bash. Review the script before executing it.
 
-Choose **1** for stable (main) or **2** for experimental (testing). The installer installs core APT prerequisites, reuses an existing ADS-B decoder or installs dump1090-mutability when available, offers optional GPS/Wi-Fi packages for testing, and creates a launcher in `~/.local/bin`. You can install both versions independently. It offers to launch the app or demo when finished. The installer is hosted on testing but can install either branch.
+Choose **1** for stable (main) or **2** for experimental (testing). The installer installs core APT prerequisites, reuses an existing ADS-B decoder or installs dump1090-mutability when available, offers optional GPS/Wi-Fi packages and FM stereo/RDS decoder builds for testing, and creates a launcher in `~/.local/bin`. You can install both versions independently. It offers to launch the app or demo when finished. The installer is hosted on testing but can install either branch.
 
 | Version | Launch command |
 | --- | --- |
@@ -55,7 +55,7 @@ Optional: install a separate testing command (no root):
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/royal-sdr-testing
-install -m 644 royal_sdr.py airband.py ~/.local/share/royal-sdr-testing/
+install -m 644 royal_sdr.py airband.py fm_stereo.py ~/.local/share/royal-sdr-testing/
 cat > ~/.local/bin/royal-sdr-testing <<'EOF'
 #!/bin/sh
 exec python3 "$HOME/.local/share/royal-sdr-testing/royal_sdr.py" "$@"
@@ -76,7 +76,15 @@ Home: Up/Down, Enter, or shortcuts 1–7. Q quits; Esc returns to the previous s
 - F: direct frequency entry. Use e.g. `99.9 MHz`, `680 kHz`, `121.5 MHz`. Default unit is shown in the prompt. Ctrl+U clears the input; Enter confirms.
 - + / -: volume. M: mute. Space: stop/start. R: retry.
 - S: save named station. L: list saved stations; Enter tunes and D deletes.
-- FM broadcast is mono, using rtl_fm WFM and 32 kHz PCM; AM/NFM use 24 kHz PCM. The meter measures demodulated audio, not calibrated RF strength. AM supports compatible HF hardware and VHF airband tuning. NFM listening is accessible via the scanner.
+- FM supports 48 kHz two-channel output via stereodemux and RDS/RBDS via redsea. Without stereodemux, the legacy 32 kHz mono receiver remains available. AM/NFM use 24 kHz PCM. The meter measures demodulated audio, not calibrated RF strength. AM supports compatible HF hardware and VHF airband tuning. NFM listening is accessible via the scanner.
+
+### FM stereo and broadcast text (experimental)
+
+From the FM screen, press **T** to switch stereo/mono output without losing RDS when the enhanced decoder is running. Press **D** to switch de-emphasis between 75 microseconds (Canada/USA default) and 50 microseconds (most of Europe); this restarts the receiver. Mono reduces stereo-subcarrier noise on weak stations. The stereo label indicates the selected output mode, not verified pilot lock.
+
+The enhanced receiver uses one `rtl_fm` process at 192 kHz multiplex rate, [stereodemux](https://github.com/windytan/stereodemux) for 48 kHz stereo audio, and [redsea](https://github.com/windytan/redsea) for RDS/RBDS. Station name (PS), program type, RadioText and artist/title (RT+ where broadcast) are displayed. Text is received over the air, not from a streaming service. Stations may send only some fields or none; decoding can take time and needs a clean signal. Changing stations clears old metadata. The legacy mono path has no RDS.
+
+To install the optional FM helpers, download the current installer from testing, select testing, then **Update / repair installation** if already installed. Accept the FM decoder build prompt. The installer uses distro compiler/development packages, builds upstream stereodemux master and redsea v1.0.1 without root, and copies the binaries into `${XDG_DATA_HOME:-~/.local/share}/royal-sdr/fm-tools/`. No Python packages are needed. If a build fails, consult the upstream build instructions; legacy mono remains available if stereodemux is absent. Diagnostics reports helper availability. Actual stereo separation and live RDS reception have not yet been verified on physical hardware.
 
 ### Civil VHF airband (experimental)
 
@@ -111,7 +119,7 @@ Device index (default 0), gain, oscillator PPM correction, HF reception mode. Ga
 - RTL-SDR Blog V4: use V4-compatible drivers and Native HF mode. Some current Blog drivers also auto-switch V3 receivers to direct sampling in Native mode.
 - RTL-SDR Blog V3: if auto HF does not work, choose Direct for Q-branch audio with a version of `rtl_fm` supporting `-E direct2`. Explicit Q-branch HF scans are not supported by the stock `rtl_power` backend in this app; use Native with a compatible automatic HF driver for sweeps.
 - Many conventional RTL-SDR dongles cannot tune medium-wave AM broadcast without an external upconverter or suitable direct sampling hardware. External upconverter offsets are not automatically handled in v1.0. AM mode can still tune VHF airband on those sticks. Use a suitable HF antenna for broadcast AM.
-- No bias tee is enabled by the app. No transmission, digital voice decoding, RDS, stereo FM, recording, or aircraft map in this version.
+- No bias tee is enabled by the app. No transmission, digital voice decoding, recording, or aircraft map in this version.
 
 ## Troubleshooting
 
