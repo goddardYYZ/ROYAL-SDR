@@ -2,9 +2,9 @@
 
 # ROYAL SDR
 
-![Version](https://img.shields.io/badge/version-1.0-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
+![Version](https://img.shields.io/badge/version-1.1--dev-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 
-**One receiver. Four ways to explore the spectrum.**
+**One receiver. Five ways to explore the spectrum.**
 
 | Mode | Function |
 | --- | --- |
@@ -12,37 +12,43 @@
 | AM | Broadcast AM on compatible hardware and VHF airband |
 | ADS-B | Local 1090 MHz aircraft tracking |
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
+| Airband (testing) | Nearby civil airport voice channels, GPSD or manual location |
 
 
 
-A black-and-gold, keyboard-driven Linux terminal application for a USB RTL-SDR. Receive-only, local processing, no network services or account required. One radio mode at a time. Python 3.8+ with the standard-library curses module; no pip packages.
+A black-and-gold, keyboard-driven Linux terminal application for a USB RTL-SDR. Receive-only, local processing, no account required. Internet is needed for the first airport directory download and optional updates. One radio mode at a time. Python 3.8+ with the standard-library curses module; no pip packages.
 
 ## Quick start (Ubuntu / Linux Mint)
 
 ```bash
 sudo apt update
 sudo apt install git python3 rtl-sdr pulseaudio-utils dump1090-mutability
-git clone https://github.com/goddardYYZ/ROYAL-SDR.git
-cd ROYAL-SDR
+git clone --branch testing --single-branch https://github.com/goddardYYZ/ROYAL-SDR.git royal-sdr-testing
+cd royal-sdr-testing
 python3 royal_sdr.py --demo
 python3 royal_sdr.py
 ```
 
 If prompted during decoder installation, do not enable automatic startup if you intend to use the dongle exclusively in this program. Ubuntu provides `dump1090-mutability` through Universe. If your distribution doesn't provide it, use a compatible `readsb` build with RTL-SDR support. Not every packaged readsb build includes RTL support. On Debian/other Linux distributions, package availability varies. FM, AM and scanner work without an ADS-B decoder. Audio uses paplay first, then aplay or SoX play if paplay is not installed. If PulseAudio/PipeWire-Pulse is not running, install and configure your preferred Linux audio backend; paplay is selected whenever installed.
 
-Optional: install the script as a normal terminal command (no root):
+Optional: install a separate testing command (no root):
 
 ```bash
-mkdir -p ~/.local/bin
-install -m 755 royal_sdr.py ~/.local/bin/royal-sdr
-~/.local/bin/royal-sdr
+mkdir -p ~/.local/bin ~/.local/share/royal-sdr-testing
+install -m 644 royal_sdr.py airband.py ~/.local/share/royal-sdr-testing/
+cat > ~/.local/bin/royal-sdr-testing <<'EOF'
+#!/bin/sh
+exec python3 "$HOME/.local/share/royal-sdr-testing/royal_sdr.py" "$@"
+EOF
+chmod +x ~/.local/bin/royal-sdr-testing
+~/.local/bin/royal-sdr-testing
 ```
 
-If `~/.local/bin` is on PATH, use `royal-sdr` directly. Try demo mode without hardware or installed receiver tools. Demo data are synthetic, and demo mode does not save settings.
+If `~/.local/bin` is on PATH, use `royal-sdr-testing` directly. Try demo mode without hardware or installed receiver tools. Demo data are synthetic, and demo mode does not save settings.
 
 ## Controls
 
-Home: Up/Down, Enter, or shortcuts 1–6. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
+Home: Up/Down, Enter, or shortcuts 1–7. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
 
 ### FM / AM / NFM radio
 
@@ -51,6 +57,18 @@ Home: Up/Down, Enter, or shortcuts 1–6. Q quits; Esc returns to the previous s
 - + / -: volume. M: mute. Space: stop/start. R: retry.
 - S: save named station. L: list saved stations; Enter tunes and D deletes.
 - FM broadcast is mono, using rtl_fm WFM and 32 kHz PCM; AM/NFM use 24 kHz PCM. The meter measures demodulated audio, not calibrated RF strength. AM supports compatible HF hardware and VHF airband tuning. NFM listening is accessible via the scanner.
+
+### Civil VHF airband (experimental)
+
+Open menu **7**. Press G to request a GPS fix, or L to enter latitude and longitude in decimal degrees. The program lists airport voice channels within 100 km by default, sorted by airport distance. R changes the radius (1–500 km); U refreshes the directory using the current location. Select with Up/Down and Enter to listen in AM; Esc returns to the list. F tunes manually without downloading data.
+
+Optional USB GPS: install `gpsd gpsd-clients` (Debian/Ubuntu), connect a GNSS receiver and ensure GPSD is running on localhost port 2947. Check `cgps -s` for a valid 2D/3D fix. GPSD setup depends on the receiver and distro. The RTL-SDR itself does not provide GPS fixes. If no GPS is available or the fix times out, use L.
+
+The first real lookup downloads the worldwide [OurAirports public-domain data](https://ourairports.com/data/) over HTTPS. The parsed directory is cached in `${XDG_CACHE_HOME:-~/.cache}/royal-sdr-testing/airband.json`; subsequent searches work offline. Location is not sent to a lookup service or saved to disk. The download host can see ordinary network metadata such as IP address. Demo mode uses synthetic channels without GPS, network or SDR hardware.
+
+Only civil VHF voice entries from 118 MHz inclusive to 137 MHz exclusive are shown. Frequency values are used as supplied; 8.33 kHz channel-designator conversion is not implemented. Directory coverage and accuracy vary; airport distance is not reception range. Not an authoritative aviation source or suitable for navigation or safety-critical use. Observe local laws regarding reception and disclosure. The receiver is receive-only.
+
+This branch is experimental and keeps separate settings and a separate optional launcher so it does not overwrite the stable installation.
 
 ### Aircraft
 
@@ -62,7 +80,7 @@ B chooses FM broadcast, airband, weather, VHF amateur or UHF amateur. C enters c
 
 ### Settings
 
-Device index (default 0), gain, oscillator PPM correction, HF reception mode. Gain `auto` uses the backend default (ADS-B decoders often default to maximum gain). Settings and stations are stored at `${XDG_CONFIG_HOME:-~/.config}/royal-sdr/settings.json`.
+Device index (default 0), gain, oscillator PPM correction, HF reception mode. Gain `auto` uses the backend default (ADS-B decoders often default to maximum gain). Settings and stations are stored at `${XDG_CONFIG_HOME:-~/.config}/royal-sdr-testing/settings.json`.
 
 ## Hardware notes
 
