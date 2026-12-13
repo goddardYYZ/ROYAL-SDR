@@ -9,6 +9,7 @@ import math
 import os
 import queue
 import airband
+import fm_stereo
 from pathlib import Path
 import shutil
 import signal
@@ -21,7 +22,7 @@ import time
 
 VERSION = '1.1-dev'
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'royal-sdr-testing' / 'settings.json'
-DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[])
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
@@ -58,6 +59,8 @@ def load_config():
         d['volume'] = max(0,min(100,int(d['volume'])))
         d['gain'] = 'auto' if d['gain']=='auto' else str(max(0,min(50,float(d['gain']))))
         d['hf'] = d['hf'] if d['hf'] in ('native','direct') else 'native'
+        d['fm_stereo'] = d['fm_stereo'] if isinstance(d['fm_stereo'],bool) else True
+        d['fm_deemphasis'] = 50 if d['fm_deemphasis']==50 else 75
         for k in ('fm','am'): d[k] = frequency(d[k],'Hz')
         d['favorites'] = [x for x in d['favorites'] if isinstance(x,dict) and x.get('mode') in ('FM','AM','NFM') and isinstance(x.get('hz'),int) and 100_000 <= x['hz'] <= 1_766_000_000 and isinstance(x.get('name'),str)]
         return d
@@ -92,13 +95,13 @@ def find_peaks(bins, threshold=8):
     return floor, sorted(candidates,key=lambda x:x[1],reverse=True)
 
 
-def player(rate):
+def player(rate, channels=1):
     if shutil.which('paplay'):
-        return ['paplay','--raw','--format=s16le',f'--rate={rate}','--channels=1']
+        return ['paplay','--raw','--format=s16le',f'--rate={rate}',f'--channels={channels}']
     if shutil.which('aplay'):
-        return ['aplay','-q','-t','raw','-f','S16_LE','-c','1','-r',str(rate)]
+        return ['aplay','-q','-t','raw','-f','S16_LE','-c',str(channels),'-r',str(rate)]
     if shutil.which('play'):
-        return ['play','-q','-t','raw','-e','signed-integer','-b','16','-L','-c','1','-r',str(rate),'-']
+        return ['play','-q','-t','raw','-e','signed-integer','-b','16','-L','-c',str(channels),'-r',str(rate),'-']
     return None
 
 
@@ -113,6 +116,7 @@ class Backend:
         self.volume = config['volume']; self.muted = False; self.scanfile = self.dir/'scan.csv'
         self.adsdir = self.dir/'adsb'; self.adsdir.mkdir()
         self.audio_error = ''
+        self.fm_path=False; self.fm_note=''; self.rds={}; self.rds_note=''; self.fm_threads=[]; self.rds_job=None
 
     def common(self):
         args = ['-d',str(self.config['device']),'-p',str(self.config['ppm'])]
@@ -137,6 +141,8 @@ class Backend:
             except subprocess.TimeoutExpired:
                 p.kill(); p.wait()
         if self.thread: self.thread.join(timeout=1)
+        for thread in self.fm_threads: thread.join(timeout=1)
+        self.fm_threads=[]; self.rds_job=None; self.fm_path=False; self.rds={}; self.rds_note=''; self.fm_note=''
         for p in self.jobs:
             for stream in (p.stdin,p.stdout):
                 if stream and not stream.closed:
@@ -160,7 +166,14 @@ class Backend:
 
     def audio(self, mode, hz):
         self.begin('radio')
-        if self.demo: return
+        if self.demo:
+            if mode=='FM':
+                self.fm_path=True; self.rds={'pi':'DEMO','ps':'ROYAL FM','radiotext':'Simulated broadcast text','title':'Demo track','artist':'Demo artist','prog_type':'Music','seen':time.monotonic()}
+            return
+        if mode=='FM' and 88_000_000<=hz<=108_000_000:
+            if fm_stereo.tool('royal-fm-demux'):
+                self.stereo_audio(hz); return
+            self.fm_note='Stereo decoder missing: update/repair installer for stereo + RDS.'
         rate = 32000 if mode == 'FM' else 24000
         cmd = player(rate)
         if not shutil.which('rtl_fm') or not cmd:
@@ -177,15 +190,17 @@ class Backend:
             self.thread.start()
         except OSError as e: self.fail(str(e))
 
-    def pump(self, rx, out, stop):
+    def pump(self, rx, out, stop, channels=1):
         carry = b''
         try:
             while not stop.is_set():
                 chunk = rx.stdout.read(2048)
                 if not chunk: break
-                data = carry+chunk; carry = data[len(data)//2*2:]; data = data[:len(data)//2*2]
+                data = carry+chunk; frame=2*channels; end=len(data)//frame*frame; carry=data[end:]; data=data[:end]
                 if not data: continue
                 pcm = array.array('h'); pcm.frombytes(data)
+                if channels==2 and sys.byteorder!='little': pcm.byteswap()
+                if channels==2 and not self.config['fm_stereo']: fm_stereo.pcm_mono(pcm)
                 rms = math.sqrt(sum(x*x for x in pcm)/len(pcm))
                 self.level = min(1,rms/12000)
                 volume = 0 if self.muted else self.volume/100
@@ -201,6 +216,72 @@ class Backend:
         finally:
             try: out.stdin.close()
             except OSError: pass
+
+    def stereo_audio(self,hz):
+        cmd=player(fm_stereo.AUDIO_RATE,2)
+        if not shutil.which('rtl_fm') or not cmd:
+            self.fail('Install rtl-sdr and an audio player.'); return
+        self.fm_path=True
+        self.stop_event=threading.Event()
+        stop=self.stop_event
+        try:
+            rx=self.spawn(['rtl_fm','-M','fm','-l','0','-A','std','-s',str(fm_stereo.MPX_RATE),'-F','9','-f',str(hz)]+self.common()+['-'],stdout=subprocess.PIPE,bufsize=0)
+            demux=self.spawn([fm_stereo.tool('royal-fm-demux'),'-r',str(fm_stereo.MPX_RATE),'-R',str(fm_stereo.AUDIO_RATE),'-d',str(self.config['fm_deemphasis'])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0)
+            out=self.spawn(cmd,stdin=subprocess.PIPE,bufsize=0)
+            decoder=fm_stereo.tool('redsea')
+            if decoder:
+                try:
+                    self.rds_job=self.spawn([decoder,'--input','mpx','-r',str(fm_stereo.MPX_RATE)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0)
+                except OSError:
+                    self.rds_note='RDS decoder could not start; audio continues.'
+            else:
+                self.rds_note='RDS decoder missing: update/repair installer.'
+            self.thread=threading.Thread(target=self.pump,args=(demux,out,stop,2),daemon=True)
+            self.thread.start()
+            rds_queue=queue.Queue(maxsize=32)
+            if self.rds_job:
+                for target,args in [(self.rds_write,(self.rds_job,rds_queue,stop)),(self.rds_read,(self.rds_job,stop))]:
+                    thread=threading.Thread(target=target,args=args,daemon=True); self.fm_threads.append(thread); thread.start()
+            thread=threading.Thread(target=self.mpx_feed,args=(rx,demux,rds_queue,stop),daemon=True)
+            self.fm_threads.append(thread); thread.start()
+        except (OSError,ValueError) as e:
+            self.fail(str(e))
+
+    def mpx_feed(self,rx,demux,rds_queue,stop):
+        carry=b''
+        try:
+            while not stop.is_set():
+                chunk=rx.stdout.read(16384)
+                if not chunk: break
+                data=carry+chunk; end=len(data)//2*2; carry=data[end:]; data=data[:end]
+                if not data: continue
+                fm_stereo.write_all(demux.stdin,data,stop)
+                if self.rds_job and self.rds_job.poll() is None:
+                    try: rds_queue.put_nowait(data)
+                    except queue.Full: self.rds_note='RDS overloaded; audio continues.'
+        except (OSError,ValueError) as e:
+            if not stop.is_set(): self.audio_error=str(e)
+        finally:
+            try: demux.stdin.close()
+            except OSError: pass
+
+    def rds_write(self,job,items,stop):
+        try:
+            while not stop.is_set():
+                try: data=items.get(timeout=.2)
+                except queue.Empty: continue
+                fm_stereo.write_all(job.stdin,data,stop)
+        except (OSError,ValueError):
+            if not stop.is_set(): self.rds_note='RDS input stopped; audio continues.'
+
+    def rds_read(self,job,stop):
+        try:
+            for line in job.stdout:
+                if stop.is_set(): break
+                self.rds=fm_stereo.rds_update(self.rds,line.decode('utf-8','replace'))
+                if self.rds: self.rds_note=''
+        except (OSError,ValueError):
+            if not stop.is_set(): self.rds_note='RDS output stopped; audio continues.'
 
     def adsb(self):
         self.begin('adsb')
@@ -257,7 +338,9 @@ class Backend:
 
     def check(self):
         if self.demo or self.mode not in ('radio','adsb'): return
-        if self.audio_error or any(p.poll() is not None for p in self.jobs):
+        if self.rds_job and self.rds_job.poll() is not None:
+            self.rds_note='RDS decoder stopped; audio continues.'
+        if self.audio_error or any(p.poll() is not None for p in self.jobs if p is not self.rds_job):
             self.fail((self.audio_error+' '+self.tail()).strip() or 'Receiver stopped unexpectedly.')
 
     def close(self): self.stop(); self.tmp.cleanup()
@@ -381,7 +464,8 @@ class App:
     def radio(self):
         name={'FM':'FM BROADCAST','AM':'AM RADIO','NFM':'NARROWBAND FM'}[self.radio_mode]
         if self.from_airband: name='VHF AIRBAND / AM'
-        self.header(name,'Live audio  /  '+('MONO WFM' if self.radio_mode=='FM' else self.radio_mode))
+        fm_mode=('STEREO OUTPUT' if self.cfg['fm_stereo'] else 'MONO OUTPUT') if self.b.fm_path else 'LEGACY MONO'
+        self.header(name,'Live audio  /  '+(fm_mode if self.radio_mode=='FM' else self.radio_mode))
         self.put(7,4,fmt(self.hz),'gold',True)
         state='TUNING' if self.next_tune else ('MUTED' if self.b.muted and self.b.mode else 'LISTENING' if self.b.mode else 'STOPPED')
         self.put(8,4,state,'green' if self.b.mode else 'muted')
@@ -390,6 +474,16 @@ class App:
         level=(0.28+0.22*math.sin(time.monotonic()*4)) if self.demo and self.b.mode else self.b.level
         self.put(10,4,'Audio level  '+'█'*round(width*level)+'░'*(width-round(width*level)),'gold')
         self.put(12,4,f'Volume {self.b.volume:3d}%  '+'█'*round(width*self.b.volume/100)+'░'*(width-round(width*self.b.volume/100)),'white')
+        if self.radio_mode=='FM':
+            data=self.b.rds if self.b.fm_path and not self.next_tune else {}
+            fresh=bool(data) and (self.demo or time.monotonic()-data.get('seen',0)<20)
+            if not fresh: data={}
+            self.put(9,4,'Station: '+(data.get('ps') or ('Waiting for RDS...' if self.b.fm_path else 'RDS unavailable'))+'  '+data.get('prog_type',''),'gold')
+            text=data.get('radiotext','')
+            self.put(11,4,'RDS: '+(text or self.b.rds_note or self.b.fm_note or 'No broadcast text yet'),'muted')
+            track=' / '.join(x for x in (data.get('artist'),data.get('title')) if x)
+            self.put(13,4,'Now playing: '+(track or 'Not provided by station'),'white')
+            self.put(18,4,f'T stereo/mono   D de-emphasis ({self.cfg["fm_deemphasis"]} us)   E logs','muted')
         self.put(14,4,'Tuning: ← / →   Fine: [ / ]   F: enter frequency','white')
         self.put(15,4,'+ / - volume   M mute   S save station   L favorites','white')
         self.put(16,4,'Space stop/start   R retry   E logs   Esc '+('airband' if self.from_airband else 'scanner' if self.from_scan else 'home'),'muted')
@@ -417,6 +511,12 @@ class App:
                 except ValueError as e: self.flash(str(e))
         elif k in ('+','=','-','_'):
             self.b.volume=max(0,min(100,self.b.volume+(5 if k in ('+','=') else -5))); self.cfg['volume']=self.b.volume; self.save()
+        elif k=='t' and self.radio_mode=='FM':
+            self.cfg['fm_stereo']=not self.cfg['fm_stereo']; self.save()
+            self.flash('Stereo output' if self.cfg['fm_stereo'] else 'Mono output (less hiss on weak stations)')
+        elif k=='d' and self.radio_mode=='FM':
+            self.cfg['fm_deemphasis']=50 if self.cfg['fm_deemphasis']==75 else 75; self.save()
+            if self.b.mode: self.tune(self.radio_mode,self.hz)
         elif k=='m': self.b.muted=not self.b.muted
         elif k=='s':
             name=self.prompt('Name this station',fmt(self.hz))
@@ -676,6 +776,7 @@ class App:
         for i,(label,names) in enumerate(tools):
             found=next((n for n in names.split(' / ') if shutil.which(n)),None)
             self.put(7+i*2,3,f'{label:<16} '+(found or 'NOT INSTALLED'),'green' if found else 'red')
+        self.put(17,3,'FM stereo: '+('available' if fm_stereo.tool('royal-fm-demux') else 'not installed')+' | RDS: '+('available' if fm_stereo.tool('redsea') else 'not installed'),'muted')
         self.put(18,3,'Run T for a short USB receiver test (no RF mode running).','muted')
         self.hint('T Test receiver   Esc Home')
 
