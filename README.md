@@ -18,7 +18,27 @@
 
 A black-and-gold, keyboard-driven Linux terminal application for a USB RTL-SDR. Receive-only, local processing, no account required. Internet is needed for the first airport directory download and optional updates. One radio mode at a time. Python 3.8+ with the standard-library curses module; no pip packages.
 
-## Quick start (Ubuntu / Linux Mint)
+## Easy installer (Ubuntu / Linux Mint / Debian)
+
+Download and run the interactive installer in a terminal (as your normal user, not with sudo):
+
+```bash
+curl -fL https://raw.githubusercontent.com/goddardYYZ/ROYAL-SDR/testing/install.sh -o royal-sdr-install.sh
+bash royal-sdr-install.sh
+```
+
+If curl is unavailable, download [install.sh](https://github.com/goddardYYZ/ROYAL-SDR/blob/testing/install.sh) from GitHub instead and run it with Bash. Review the script before executing it.
+
+Choose **1** for stable (main) or **2** for experimental (testing). The installer installs core APT prerequisites, reuses an existing ADS-B decoder or installs dump1090-mutability when available, offers optional GPS/Wi-Fi packages for testing, and creates a launcher in `~/.local/bin`. You can install both versions independently. It offers to launch the app or demo when finished. The installer is hosted on testing but can install either branch.
+
+| Version | Launch command |
+| --- | --- |
+| Stable | `~/.local/bin/royal-sdr` |
+| Testing | `~/.local/bin/royal-sdr-testing` |
+
+Rerun the installer to update either checkout. It refuses to overwrite an unrelated checkout or update a checkout with local changes. It does not change your shell configuration, forcibly stop existing services, add third-party APT repositories, or change kernel drivers. It asks before replacing an existing unmanaged launcher. Some distributions or architectures lack an ADS-B decoder package; the installer explicitly offers a limited installation in that case. A compatible RTL-enabled decoder, working audio server, dongle permissions and model-specific drivers may still need manual setup. If an existing decoder is not compatible with the app, see troubleshooting. The installer requires Bash, APT, sudo and an internet connection.
+
+## Manual installation (Ubuntu / Linux Mint)
 
 ```bash
 sudo apt update
