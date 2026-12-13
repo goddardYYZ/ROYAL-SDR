@@ -2,6 +2,8 @@
 
 ## 1.1-dev (testing)
 
+- Add adjustable stereo separation, FM-screen tuner gain, partial RDS text, group count and BLER diagnostics.
+
 - Add 48 kHz stereo FM, RDS/RBDS station and RadioText display, optional RT+ artist/title, mono toggle and 75/50 microsecond de-emphasis.
 - Offer optional upstream FM decoder builds in the testing installer; legacy mono remains available without stereodemux.
 
