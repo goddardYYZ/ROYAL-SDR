@@ -1,0 +1,149 @@
+"""Local, receive-only civil VHF airport frequency directory."""
+import csv
+import io
+import json
+import math
+import os
+from pathlib import Path
+import socket
+import tempfile
+import time
+from urllib.request import urlopen
+
+BASE = "https://davidmegginson.github.io/ourairports-data/"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "royal-sdr-testing" / "airband.json"
+LOW, HIGH = 118_000_000, 137_000_000
+LIMIT = 48 * 1024 * 1024
+
+
+def coordinates(lat, lon):
+    lat, lon = float(lat), float(lon)
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError("Latitude must be -90 to 90; longitude -180 to 180.")
+    return lat, lon
+
+
+def distance_km(lat, lon, other_lat, other_lon):
+    a, b = math.radians(lat), math.radians(other_lat)
+    dlat, dlon = b - a, math.radians(other_lon - lon)
+    h = math.sin(dlat / 2)**2 + math.cos(a)*math.cos(b)*math.sin(dlon / 2)**2
+    return 6371.0088 * 2 * math.asin(math.sqrt(max(0, min(1, h))))
+
+
+def gps_fix(timeout=12):
+    """Read a valid 2D/3D fix from a local GPSD daemon."""
+    deadline = time.monotonic() + timeout
+    try:
+        with socket.create_connection(("127.0.0.1", 2947), timeout=min(3, timeout)) as sock:
+            sock.sendall(b'?WATCH={"enable":true,"json":true};\n')
+            pending = b""
+            while time.monotonic() < deadline:
+                sock.settimeout(max(0.01, deadline - time.monotonic()))
+                chunk = sock.recv(8192)
+                if not chunk:
+                    break
+                pending += chunk
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    try:
+                        report = json.loads(line)
+                        if report.get("class") == "TPV" and report.get("mode", 0) >= 2:
+                            return coordinates(report["lat"], report["lon"])
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        continue
+                if len(pending) > 65536:
+                    pending = b""
+    except OSError as exc:
+        raise RuntimeError("GPSD unavailable or no fix. Use L for manual location.") from exc
+    raise RuntimeError("No valid GPS fix. Use L or try G again outdoors.")
+
+
+def csv_rows(data):
+    return csv.DictReader(io.StringIO(data))
+
+
+def parse_directory(airport_csv, frequency_csv):
+    airports = {}
+    for row in csv_rows(airport_csv):
+        try:
+            if row["type"] == "closed":
+                continue
+            lat, lon = coordinates(row["latitude_deg"], row["longitude_deg"])
+            ident = row["ident"]
+            airports[ident] = (lat, lon, row["name"], row.get("icao_code") or row.get("gps_code") or ident)
+        except (ValueError, TypeError, KeyError):
+            continue
+    channels = []
+    seen = set()
+    for row in csv_rows(frequency_csv):
+        try:
+            airport = airports[row["airport_ident"]]
+            hz = round(float(row["frequency_mhz"]) * 1e6)
+            if not LOW <= hz < HIGH:
+                continue
+            kind = row.get("type") or "OTHER"
+            description = row.get("description") or kind
+            key = (row["airport_ident"], hz, kind, description)
+            if key in seen:
+                continue
+            seen.add(key)
+            lat, lon, name, code = airport
+            channels.append(dict(lat=lat, lon=lon, name=name, code=code,
+                                 hz=hz, kind=kind, description=description))
+        except (ValueError, TypeError, KeyError, OverflowError):
+            continue
+    if not channels:
+        raise ValueError("Airport database contained no usable VHF voice frequencies.")
+    return channels
+
+
+def download_csv(name):
+    with urlopen(BASE + name, timeout=20) as response:
+        data = response.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError("Airport database exceeds download size limit.")
+    return data.decode("utf-8-sig")
+
+
+def load_directory(refresh=False, path=CACHE):
+    """Cache the complete worldwide directory; never send coordinates upstream."""
+    if not refresh:
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if saved["version"] == 1 and saved["channels"]:
+                return saved["channels"], saved["updated"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    channels = parse_directory(download_csv("airports.csv"), download_csv("airport-frequencies.csv"))
+    updated = time.time()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
+            temp_name = out.name
+            json.dump(dict(version=1, updated=updated, channels=channels), out, ensure_ascii=False)
+        os.replace(temp_name, path)
+    finally:
+        if temp_name and os.path.exists(temp_name):
+            os.unlink(temp_name)
+    return channels, updated
+
+
+def nearby(channels, lat, lon, radius):
+    lat, lon = coordinates(lat, lon)
+    if not 1 <= radius <= 500:
+        raise ValueError("Search radius must be 1 to 500 km.")
+    found = []
+    for channel in channels:
+        distance = distance_km(lat, lon, channel["lat"], channel["lon"])
+        if distance <= radius:
+            found.append(dict(channel, distance=distance))
+    return sorted(found, key=lambda c: (c["distance"], c["code"], c["kind"], c["hz"]))
+
+
+def demo_channels(lat, lon, radius):
+    """Fictional airport labels and frequencies, independent of network or GPS."""
+    return [dict(code="DEMO1", name="Simulated airport", kind=kind, description="DEMO " + kind,
+                 hz=hz, distance=8.0) for kind, hz in
+            (("ATIS", 118_025_000), ("GND", 121_625_000), ("TWR", 119_025_000),
+             ("ARR", 124_025_000), ("DEP", 125_025_000))] if radius >= 8 else []
