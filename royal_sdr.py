@@ -7,6 +7,8 @@ import curses
 import json
 import math
 import os
+import queue
+import airband
 from pathlib import Path
 import shutil
 import signal
@@ -17,15 +19,15 @@ import tempfile
 import threading
 import time
 
-VERSION = '1.0'
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'royal-sdr' / 'settings.json'
+VERSION = '1.1-dev'
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'royal-sdr-testing' / 'settings.json'
 DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[])
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
           ('VHF amateur',144_000_000,148_000_000,12_500,'NFM'),
           ('UHF amateur',430_000_000,450_000_000,25_000,'NFM') ]
-MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test')]
+MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test'),('Airband','GPS-based airport voice frequencies')]
 
 
 def frequency(value, unit='MHz'):
@@ -266,6 +268,8 @@ class App:
         self.page='home'; self.sel=0; self.radio_mode='FM'; self.hz=self.cfg['fm']; self.band=BANDS[0]
         self.bins=[]; self.peaks=[]; self.floor=0; self.threshold=8; self.scan_sel=0; self.repeat=True; self.sweeps=0
         self.notice=''; self.notice_until=0; self.running=True; self.offset=0; self.next_tune=0; self.from_scan=False
+        self.from_airband=False; self.air_rows=[]; self.air_sel=0; self.air_location=None
+        self.air_radius=100; self.air_status='G: GPS fix or L: manual coordinates'; self.air_label=''; self.air_source=''; self.air_busy=False; self.air_queue=queue.Queue()
         self.colors={}; self.setup()
 
     def setup(self):
@@ -342,26 +346,31 @@ class App:
             except curses.error: pass
 
     def home(self):
-        self.header('CONTROL CENTER','One receiver. Four ways to explore the spectrum.')
+        self.header('CONTROL CENTER','One receiver. Five ways to explore the spectrum.')
         h,w=self.s.getmaxyx()
         for i,(title,sub) in enumerate(MENU):
             y=7+i*2
             self.put(y,3,f' {i+1}  {title:<21}', 'select' if self.sel==i else 'gold',True)
             self.put(y,min(30,w//2),sub,'white')
-        self.hint('↑ ↓ Navigate   Enter Open   1–6 Shortcut   Q Quit')
+        self.hint('↑ ↓ Navigate   Enter Open   1–7 Shortcut   Q Quit')
 
     def enter(self,index):
-        self.b.stop(); self.b.error=''; self.offset=0; self.next_tune=0; self.from_scan=False
+        self.b.stop(); self.b.error=''; self.offset=0; self.next_tune=0; self.from_scan=False; self.from_airband=False
         if index in (0,1): self.tune('FM' if index==0 else 'AM',self.cfg['fm' if index==0 else 'am'])
         elif index==2: self.page='adsb'; self.b.adsb()
         elif index==3: self.page='scan'; self.reset_scan()
         elif index==4: self.page='settings'; self.sel=0
-        else: self.page='diag'; self.sel=0
+        elif index==5: self.page='diag'; self.sel=0
+        elif index==6:
+            self.page='airband'
+            if self.demo and self.air_location is None and not self.air_busy: self.air_lookup(use_gps=True)
 
     def go_home(self):
-        self.b.stop(); self.b.error=''; self.next_tune=0; self.page='home'; self.sel=0
+        self.b.stop(); self.b.error=''; self.next_tune=0; self.page='home'; self.sel=0; self.from_airband=False
 
     def tune(self,mode,hz):
+        if self.from_airband and (mode!='AM' or not airband.LOW<=hz<airband.HIGH):
+            self.flash('Airband uses AM from 118 to below 137 MHz.'); return
         self.page='radio'; self.radio_mode=mode; self.hz=hz; self.next_tune=0
         if (mode=='FM' and 88_000_000<=hz<=108_000_000) or (mode=='AM' and 530_000<=hz<=1_700_000):
             self.cfg[mode.lower()]=hz; self.save()
@@ -370,17 +379,19 @@ class App:
 
     def radio(self):
         name={'FM':'FM BROADCAST','AM':'AM RADIO','NFM':'NARROWBAND FM'}[self.radio_mode]
+        if self.from_airband: name='VHF AIRBAND / AM'
         self.header(name,'Live audio  /  '+('MONO WFM' if self.radio_mode=='FM' else self.radio_mode))
         self.put(7,4,fmt(self.hz),'gold',True)
         state='TUNING' if self.next_tune else ('MUTED' if self.b.muted and self.b.mode else 'LISTENING' if self.b.mode else 'STOPPED')
         self.put(8,4,state,'green' if self.b.mode else 'muted')
+        if self.from_airband: self.put(9,4,self.air_label,'muted')
         h,w=self.s.getmaxyx(); width=min(38,w-20)
         level=(0.28+0.22*math.sin(time.monotonic()*4)) if self.demo and self.b.mode else self.b.level
         self.put(10,4,'Audio level  '+'█'*round(width*level)+'░'*(width-round(width*level)),'gold')
         self.put(12,4,f'Volume {self.b.volume:3d}%  '+'█'*round(width*self.b.volume/100)+'░'*(width-round(width*self.b.volume/100)),'white')
         self.put(14,4,'Tuning: ← / →   Fine: [ / ]   F: enter frequency','white')
         self.put(15,4,'+ / - volume   M mute   S save station   L favorites','white')
-        self.put(16,4,'Space stop/start   R retry   E logs   Esc '+('scanner' if self.from_scan else 'home'),'muted')
+        self.put(16,4,'Space stop/start   R retry   E logs   Esc '+('airband' if self.from_airband else 'scanner' if self.from_scan else 'home'),'muted')
         if self.radio_mode=='AM' and self.hz<24_000_000: self.put(18,4,'HF mode: '+self.cfg['hf']+'  (change in Settings)','muted')
         self.hint('← → Tune   F Direct tune   + - Volume   Esc Back   Q Quit')
 
@@ -389,13 +400,19 @@ class App:
             if self.radio_mode=='FM': step=200_000 if k in (curses.KEY_LEFT,curses.KEY_RIGHT) else 50_000
             elif self.radio_mode=='AM': step=(10_000 if self.hz<2_000_000 else 25_000) if k in (curses.KEY_LEFT,curses.KEY_RIGHT) else 1_000
             else: step=12_500 if k in (curses.KEY_LEFT,curses.KEY_RIGHT) else 2_500
-            self.hz=max(100_000,min(1_766_000_000,self.hz+step*(-1 if k in (curses.KEY_LEFT,'[') else 1)))
+            lo,hi=(airband.LOW,airband.HIGH-1) if self.from_airband else (100_000,1_766_000_000)
+            target=self.hz+step*(-1 if k in (curses.KEY_LEFT,'[') else 1)
+            if lo<=target<=hi: self.hz=target
+            if self.from_airband: self.air_label='Manual tuning'
             self.next_tune=time.monotonic()+0.30
         elif k=='f':
             unit='kHz' if self.radio_mode=='AM' and self.hz<2_000_000 else 'MHz'
             v=self.prompt(f'Frequency ({unit} default; suffix MHz/kHz accepted)',self.hz/(1000 if unit=='kHz' else 1e6))
             if v is not None:
-                try: self.tune(self.radio_mode,frequency(v,unit))
+                try:
+                    hz=frequency(v,unit)
+                    if self.from_airband and airband.LOW<=hz<airband.HIGH: self.air_label='Manual tuning'
+                    self.tune(self.radio_mode,hz)
                 except ValueError as e: self.flash(str(e))
         elif k in ('+','=','-','_'):
             self.b.volume=max(0,min(100,self.b.volume+(5 if k in ('+','=') else -5))); self.cfg['volume']=self.b.volume; self.save()
@@ -410,6 +427,97 @@ class App:
             if self.b.mode: self.b.stop(); self.next_tune=0
             else: self.tune(self.radio_mode,self.hz)
         elif k=='r': self.tune(self.radio_mode,self.hz)
+
+    def air_lookup(self, use_gps=False, location=None, refresh=False):
+        if self.air_busy:
+            self.flash('A location lookup is already running.'); return
+        if not use_gps and location is None:
+            self.flash('Set a location with G or L first.'); return
+        self.air_busy=True
+        self.air_status='Getting GPS fix...' if use_gps else 'Looking up nearby frequencies...'
+        radius=self.air_radius
+        def worker():
+            loc=location
+            try:
+                if use_gps: loc=(0.0,0.0) if self.demo else airband.gps_fix()
+                if self.demo:
+                    rows=airband.demo_channels(*loc,radius); source='SIMULATED DATA'
+                else:
+                    directory,updated=airband.load_directory(refresh)
+                    rows=airband.nearby(directory,*loc,radius)
+                    source='OurAirports / cache '+time.strftime('%Y-%m-%d',time.localtime(updated))
+                self.air_queue.put((loc,rows,source,None))
+            except Exception as exc:
+                self.air_queue.put((loc,None,'',str(exc)))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def air_update(self):
+        try: loc,rows,source,error=self.air_queue.get_nowait()
+        except queue.Empty: return
+        self.air_busy=False
+        if error:
+            if loc != self.air_location:
+                self.air_rows=[]; self.air_sel=0; self.air_source=''
+            if loc is not None: self.air_location=loc
+            self.air_status='Lookup failed: '+error
+        else:
+            self.air_location=loc; self.air_rows=rows; self.air_source=source; self.air_sel=0
+            self.air_status=f'{len(rows)} channels / {len(set(c["code"] for c in rows))} airports' if rows else 'No listed channels. Try a larger radius or update the database.'
+
+    def air_page(self):
+        self.header('CIVIL VHF AIRBAND','118-137 MHz AM / select a nearby airport channel or tune manually')
+        location='Not set' if self.air_location is None else f'{self.air_location[0]:.4f}, {self.air_location[1]:.4f}'
+        self.put(7,3,f'Location: {location}    Radius: {self.air_radius} km','gold')
+        self.put(8,3,self.air_status,'muted')
+        self.put(9,3,self.air_source or 'GPSD or manual coordinates; first lookup downloads data.','muted')
+        self.put(10,3,'AIRPORT    DISTANCE  TYPE       FREQUENCY    NAME','muted')
+        h,w=self.s.getmaxyx()
+        count=max(1,h-17); start=max(0,self.air_sel-count+1)
+        for i,c in enumerate(self.air_rows[start:start+count],start):
+            self.put(11+i-start,3,f' {c["code"][:8]:8} {c["distance"]:6.1f} km  {c["kind"][:8]:8} {c["hz"]/1e6:9.5f} MHz  {c["name"]}', 'select' if i==self.air_sel else 'white')
+        if self.air_rows:
+            c=self.air_rows[self.air_sel]
+            self.put(h-6,3,f'{c["code"]} / {c["description"]}','gold')
+        self.put(h-5,3,'G GPS  L Location  R Radius  U Update database  F Manual tune','muted')
+        self.hint('Up/Down Select   Enter Listen   Esc Home   Q Quit')
+
+    def air_listen(self,hz,label):
+        self.from_airband=True; self.air_label=label; self.tune('AM',hz)
+
+    def air_key(self,k):
+        if k==curses.KEY_UP: self.air_sel=max(0,self.air_sel-1)
+        elif k==curses.KEY_DOWN: self.air_sel=min(max(0,len(self.air_rows)-1),self.air_sel+1)
+        elif k in ('\n','\r',curses.KEY_ENTER) and self.air_rows:
+            c=self.air_rows[self.air_sel]; self.air_listen(c['hz'],c['code']+' / '+c['description'])
+        elif k=='f':
+            value=self.prompt('VHF airband frequency (MHz)', '118.000')
+            if value is not None:
+                try:
+                    hz=frequency(value)
+                    if not airband.LOW<=hz<airband.HIGH: raise ValueError('Use 118 to below 137 MHz.')
+                    self.air_listen(hz,'Manual tuning')
+                except ValueError as exc: self.flash(str(exc))
+        elif k in ('g','l','r','u'):
+            if self.air_busy: self.flash('A location lookup is already running.'); return
+            if k=='g': self.air_lookup(use_gps=True)
+            elif k=='u': self.air_lookup(location=self.air_location,refresh=True)
+            elif k=='l':
+                default='' if self.air_location is None else ', '.join(map(str,self.air_location))
+                value=self.prompt('Latitude, longitude (decimal degrees)',default)
+                if value is not None:
+                    try:
+                        lat,lon=value.split(','); self.air_lookup(location=airband.coordinates(lat,lon))
+                    except ValueError: self.flash('Enter valid latitude, longitude (e.g. 43.6, -79.6).')
+            else:
+                value=self.prompt('Search radius in km (1-500)',self.air_radius)
+                if value is not None:
+                    try:
+                        radius=int(value)
+                        if not 1<=radius<=500: raise ValueError
+                        self.air_radius=radius
+                        if self.air_location is not None:
+                            self.air_rows=[]; self.air_sel=0; self.air_lookup(location=self.air_location)
+                    except ValueError: self.flash('Use a radius from 1 to 500 km.')
 
     def favorites(self):
         self.header('SAVED STATIONS','Enter to listen, D to delete. Esc returns to radio.')
@@ -577,7 +685,7 @@ class App:
             self.header('SCAN BANDS','Select a ready-to-use frequency range.')
             for i,(name,lo,hi,step,mode) in enumerate(BANDS): self.put(7+i*2,3,f' {name:<18} {fmt(lo):>14} to {fmt(hi):<14} {mode}', 'select' if i==self.sel else 'white')
             self.hint('↑ ↓ Select   Enter Start scan   Esc Back')
-        else: {'home':self.home,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
+        else: {'home':self.home,'airband':self.air_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
         self.s.refresh()
 
     def key(self,k):
@@ -588,6 +696,8 @@ class App:
             if self.page=='home': self.running=False
             elif self.page=='favorites': self.page='radio'
             elif self.page=='bands': self.page='scan'
+            elif self.page=='radio' and self.from_airband:
+                self.from_airband=False; self.next_tune=0; self.page='airband'; self.b.stop(); self.b.error=''
             elif self.page=='radio' and self.from_scan:
                 self.from_scan=False; self.next_tune=0; self.page='scan'; self.repeat=False; self.b.stop(); self.b.error=''
             elif self.page=='logs': self.page=getattr(self,'log_return','diag'); self.offset=0
@@ -600,15 +710,18 @@ class App:
             n={'home':len(MENU),'settings':5,'bands':len(BANDS),'favorites':len(self.cfg['favorites'])}[self.page]
             if k==curses.KEY_UP: self.sel=max(0,self.sel-1)
             elif k==curses.KEY_DOWN: self.sel=min(max(0,n-1),self.sel+1)
-            elif self.page=='home' and isinstance(k,str) and k in '123456': self.enter(int(k)-1)
+            elif self.page=='home' and isinstance(k,str) and k in '1234567': self.enter(int(k)-1)
             elif enter and n:
                 if self.page=='home': self.enter(self.sel)
                 elif self.page=='settings': self.settings_key()
                 elif self.page=='bands': self.band=BANDS[self.sel]; self.page='scan'; self.reset_scan()
                 else:
-                    x=self.cfg['favorites'][self.sel]; self.tune(x['mode'],x['hz'])
+                    x=self.cfg['favorites'][self.sel]
+                    if self.from_airband and (x['mode']!='AM' or not airband.LOW<=x['hz']<airband.HIGH): self.from_airband=False
+                    self.air_label=x['name']; self.tune(x['mode'],x['hz'])
             elif self.page=='favorites' and k=='d' and n:
                 del self.cfg['favorites'][self.sel]; self.sel=max(0,min(self.sel,n-2)); self.save(); self.flash('Station deleted.')
+        elif self.page=='airband': self.air_key(k)
         elif self.page=='radio': self.radio_key(k)
         elif self.page=='scan': self.scan_key(k)
         elif self.page=='adsb':
@@ -624,6 +737,7 @@ class App:
         try:
             while self.running:
                 self.b.check()
+                self.air_update()
                 if self.next_tune and time.monotonic()>=self.next_tune: self.tune(self.radio_mode,self.hz)
                 if self.b.mode=='scan': self.scan_update()
                 self.draw()
