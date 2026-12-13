@@ -33,7 +33,11 @@ def rds_update(previous, line):
         return previous
     state = dict(previous) if previous.get("pi") == pi else {}
     state.update(pi=pi, seen=time.monotonic())
-    for key in ("ps", "prog_type", "radiotext"):
+    state["groups"] = previous.get("groups",0)+1
+    bler = data.get("bler")
+    if isinstance(bler,(int,float)) and 0 <= bler <= 100:
+        state["bler"] = bler
+    for key in ("partial_ps", "partial_radiotext", "ps", "prog_type", "radiotext"):
         value = clean(data.get(key))
         if value:
             if key == "radiotext" and value != state.get(key):
@@ -56,6 +60,17 @@ def rds_update(previous, line):
                     if key and value:
                         state[key] = value
     return state
+
+
+def pcm_blend(pcm, percent):
+    """Attenuate the noisy L-R signal while preserving L+R."""
+    if percent >= 100: return pcm
+    if percent <= 0: return pcm_mono(pcm)
+    for i in range(0,len(pcm)-1,2):
+        left,right=pcm[i],pcm[i+1]
+        pcm[i]=round((left*(100+percent)+right*(100-percent))/200)
+        pcm[i+1]=round((right*(100+percent)+left*(100-percent))/200)
+    return pcm
 
 
 def pcm_mono(pcm):
