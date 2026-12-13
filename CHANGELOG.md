@@ -3,7 +3,8 @@
 ## 1.1-dev (testing)
 
 - Add dedicated civil VHF airband screen and AM listening.
-- Nearby airport channel directory using local GPSD or manual coordinates, with adjustable radius.
+- Nearby airport channel directory using local GPSD, optional Wi-Fi positioning or manual coordinates, with adjustable radius.
+- GPS-first automatic location; session opt-in for beaconDB via NetworkManager, Wi-Fi-only shortcut and estimated accuracy display.
 - Worldwide OurAirports data cached locally for offline searches; synthetic demo mode.
 - Separate configuration and cache paths for testing.
 - No physical GPS or receiver validation yet.
