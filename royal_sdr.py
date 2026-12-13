@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Royal SDR: a receive-only terminal front end for RTL-SDR tools."""
+import argparse
+import array
+import csv
+import curses
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+VERSION = '1.0'
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'royal-sdr' / 'settings.json'
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[])
+BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
+          ('Airband',118_000_000,137_000_000,25_000,'AM'),
+          ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
+          ('VHF amateur',144_000_000,148_000_000,12_500,'NFM'),
+          ('UHF amateur',430_000_000,450_000_000,25_000,'NFM') ]
+MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test')]
+
+
+def frequency(value, unit='MHz'):
+    s = str(value).strip().lower().replace(' ', '')
+    for suffix, factor in [('mhz',1e6),('khz',1e3),('hz',1),('m',1e6),('k',1e3)]:
+        if s.endswith(suffix):
+            n = float(s[:-len(suffix)]) * factor
+            break
+    else:
+        n = float(s) * {'MHz':1e6,'kHz':1e3,'Hz':1}[unit]
+    if not math.isfinite(n) or not 100_000 <= n <= 1_766_000_000:
+        raise ValueError('Frequency must be 100 kHz to 1766 MHz.')
+    return round(n)
+
+
+def fmt(hz):
+    return f'{hz/1000:,.1f} kHz' if hz < 2_000_000 else f'{hz/1e6:.4f} MHz'
+
+
+def load_config():
+    d = DEFAULTS.copy(); d['favorites'] = []
+    try:
+        raw = json.loads(CONFIG.read_text())
+        if not isinstance(raw, dict): return d
+        for k in d:
+            if k in raw: d[k] = raw[k]
+        d['device'] = max(0,int(d['device'])); d['ppm'] = max(-200,min(200,int(d['ppm'])))
+        d['volume'] = max(0,min(100,int(d['volume'])))
+        d['gain'] = 'auto' if d['gain']=='auto' else str(max(0,min(50,float(d['gain']))))
+        d['hf'] = d['hf'] if d['hf'] in ('native','direct') else 'native'
+        for k in ('fm','am'): d[k] = frequency(d[k],'Hz')
+        d['favorites'] = [x for x in d['favorites'] if isinstance(x,dict) and x.get('mode') in ('FM','AM','NFM') and isinstance(x.get('hz'),int) and 100_000 <= x['hz'] <= 1_766_000_000 and isinstance(x.get('name'),str)]
+        return d
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return dict(DEFAULTS, favorites=[])
+
+
+def parse_sweep(path):
+    bins = {}
+    with open(path, newline='') as f:
+        for row in csv.reader(f):
+            try:
+                low, high, step = map(float, row[2:5]); samples = int(row[5])
+                if step <= 0 or samples <= 0: continue
+                for i, value in enumerate(row[6:]):
+                    hz, power = round(low+i*step), float(value)
+                    if hz >= high or not math.isfinite(power): continue
+                    bins[hz] = max(bins.get(hz, -math.inf), power)
+            except (ValueError, IndexError, OverflowError): continue
+    return sorted(bins.items())
+
+
+def find_peaks(bins, threshold=8):
+    if not bins: return 0, []
+    floor = statistics.median(p for _,p in bins)
+    candidates = []
+    for i,(hz,p) in enumerate(bins):
+        left = bins[i-1][1] if i else -math.inf
+        right = bins[i+1][1] if i+1 < len(bins) else -math.inf
+        if p >= floor+threshold and p > left and p >= right:
+            candidates.append((hz,p,p-floor))
+    return floor, sorted(candidates,key=lambda x:x[1],reverse=True)
+
+
+def player(rate):
+    if shutil.which('paplay'):
+        return ['paplay','--raw','--format=s16le',f'--rate={rate}','--channels=1']
+    if shutil.which('aplay'):
+        return ['aplay','-q','-t','raw','-f','S16_LE','-c','1','-r',str(rate)]
+    if shutil.which('play'):
+        return ['play','-q','-t','raw','-e','signed-integer','-b','16','-L','-c','1','-r',str(rate),'-']
+    return None
+
+
+class Backend:
+    def __init__(self, config, demo):
+        self.config, self.demo = config, demo
+        self.tmp = tempfile.TemporaryDirectory(prefix='royal-sdr-')
+        self.dir = Path(self.tmp.name)
+        self.log = self.dir/'backend.log'
+        self.jobs = []; self.thread = None; self.stop_event = None
+        self.mode = None; self.level = 0; self.error = ''; self.started = 0
+        self.volume = config['volume']; self.muted = False; self.scanfile = self.dir/'scan.csv'
+        self.adsdir = self.dir/'adsb'; self.adsdir.mkdir()
+        self.audio_error = ''
+
+    def common(self):
+        args = ['-d',str(self.config['device']),'-p',str(self.config['ppm'])]
+        if self.config['gain'] != 'auto': args += ['-g',str(self.config['gain'])]
+        return args
+
+    def spawn(self, args, **kwargs):
+        with self.log.open('ab') as log:
+            p = subprocess.Popen(args, stderr=log, stdin=kwargs.pop('stdin',subprocess.DEVNULL), stdout=kwargs.pop('stdout',subprocess.DEVNULL), **kwargs)
+        self.jobs.append(p)
+        return p
+
+    def stop(self):
+        if self.stop_event: self.stop_event.set()
+        # Terminate all children before joining the pipe worker.
+        for p in self.jobs:
+            if p.poll() is None:
+                try: p.terminate()
+                except ProcessLookupError: pass
+        for p in self.jobs:
+            try: p.wait(timeout=0.6)
+            except subprocess.TimeoutExpired:
+                p.kill(); p.wait()
+        if self.thread: self.thread.join(timeout=1)
+        for p in self.jobs:
+            for stream in (p.stdin,p.stdout):
+                if stream and not stream.closed:
+                    try: stream.close()
+                    except OSError: pass
+        self.jobs.clear(); self.thread = None; self.stop_event = None
+        self.mode = None; self.level = 0
+
+    def begin(self, mode):
+        self.stop(); self.error = ''; self.audio_error = ''; self.mode = mode
+        self.started = time.monotonic(); self.log.write_text('')
+
+    def fail(self, message):
+        self.stop(); self.error = message
+
+    def tail(self):
+        try:
+            lines = self.log.read_text(errors='replace').splitlines()
+            return ' | '.join(lines[-4:])
+        except OSError: return ''
+
+    def audio(self, mode, hz):
+        self.begin('radio')
+        if self.demo: return
+        rate = 32000 if mode == 'FM' else 24000
+        cmd = player(rate)
+        if not shutil.which('rtl_fm') or not cmd:
+            self.fail('Install rtl-sdr and pulseaudio-utils (or alsa-utils / sox).'); return
+        args = ['rtl_fm','-f',str(hz),'-M',{'FM':'wbfm','AM':'am','NFM':'fm'}[mode]]
+        if mode != 'FM': args += ['-s','24000']
+        args += self.common()
+        if hz < 24_000_000 and self.config['hf']=='direct': args += ['-E','direct2']
+        try:
+            rx = self.spawn(args+['-'],stdout=subprocess.PIPE,bufsize=0)
+            out = self.spawn(cmd,stdin=subprocess.PIPE,bufsize=0)
+            self.stop_event = threading.Event()
+            self.thread = threading.Thread(target=self.pump,args=(rx,out,self.stop_event),daemon=True)
+            self.thread.start()
+        except OSError as e: self.fail(str(e))
+
+    def pump(self, rx, out, stop):
+        carry = b''
+        try:
+            while not stop.is_set():
+                chunk = rx.stdout.read(2048)
+                if not chunk: break
+                data = carry+chunk; carry = data[len(data)//2*2:]; data = data[:len(data)//2*2]
+                if not data: continue
+                pcm = array.array('h'); pcm.frombytes(data)
+                rms = math.sqrt(sum(x*x for x in pcm)/len(pcm))
+                self.level = min(1,rms/12000)
+                volume = 0 if self.muted else self.volume/100
+                if volume != 1: pcm = array.array('h',(int(x*volume) for x in pcm))
+                if sys.byteorder != 'little': pcm.byteswap()
+                view = memoryview(pcm.tobytes())
+                while view and not stop.is_set():
+                    n = out.stdin.write(view)
+                    if not n: raise BrokenPipeError('Audio output closed')
+                    view = view[n:]
+        except (OSError, ValueError) as e:
+            if not stop.is_set(): self.audio_error = str(e)
+        finally:
+            try: out.stdin.close()
+            except OSError: pass
+
+    def adsb(self):
+        self.begin('adsb')
+        for f in self.adsdir.glob('*.json'): f.unlink()
+        if self.demo: return
+        decoder = next((x for x in ('dump1090-mutability','readsb','dump1090-fa','dump1090') if shutil.which(x)),None)
+        if not decoder: self.fail('No ADS-B decoder. Install dump1090-mutability or RTL-enabled readsb.'); return
+        if decoder == 'readsb':
+            args = [decoder,'--device-type','rtlsdr','--device',str(self.config['device'])]
+        else:
+            args = [decoder,'--device-index',str(self.config['device'])]
+        args += ['--ppm',str(self.config['ppm']),'--quiet','--write-json',str(self.adsdir)]
+        if self.config['gain']!='auto': args += ['--gain',str(self.config['gain'])]
+        # Decoder default gain is used for auto (often maximum, not AGC).
+        try: self.spawn(args)
+        except OSError as e: self.fail(str(e))
+
+    def aircraft(self):
+        if self.demo:
+            return dict(messages=12580,aircraft=[dict(hex='DE0001',flight='DEMO101',alt_baro=32000,gs=410,track=82,lat=43.6,lon=-79.7,seen=0.4),dict(hex='DE0002',flight='DEMO202',alt_baro=5500,gs=180,track=270,lat=43.7,lon=-79.5,seen=2.0)])
+        try: return json.loads((self.adsdir/'aircraft.json').read_text())
+        except (OSError,ValueError): return {}
+
+    def scan(self, band):
+        self.begin('scan'); self.scanfile.unlink(missing_ok=True)
+        if self.demo: return
+        if not shutil.which('rtl_power'): self.fail('Install rtl-sdr to use the scanner.'); return
+        _,lo,hi,step,_ = band
+        args = ['rtl_power','-f',f'{lo}:{hi}:{step}','-i','3','-1','-w','hamming']+self.common()
+        if lo < 24_000_000 and self.config['hf']=='direct':
+            self.fail('HF sweep needs native/auto HF drivers; explicit Q sampling is audio-only.'); return
+        try: self.spawn(args+[str(self.scanfile)])
+        except OSError as e: self.fail(str(e))
+
+    def scan_result(self, band):
+        if self.mode != 'scan': return None
+        if self.demo:
+            if time.monotonic()-self.started < 1.2: return None
+            _,lo,hi,step,_=band
+            count=min(4000,max(2,(hi-lo)//step)); bins=[]
+            for i in range(count):
+                p=-43+math.sin(i*1.4)*1.3
+                for center in (count//5,count//2,4*count//5): p+=20*math.exp(-((i-center)/1.5)**2)
+                bins.append((lo+i*step,p))
+            return bins
+        if self.jobs and self.jobs[0].poll() is not None:
+            if self.jobs[0].returncode != 0: self.fail('Scan failed: '+self.tail()); return None
+            try:
+                bins=parse_sweep(self.scanfile)
+                if not bins: self.fail('Scanner returned no usable bins.'); return None
+                return bins
+            except OSError as e: self.fail(str(e)); return None
+        return None
+
+    def check(self):
+        if self.demo or self.mode not in ('radio','adsb'): return
+        if self.audio_error or any(p.poll() is not None for p in self.jobs):
+            self.fail((self.audio_error+' '+self.tail()).strip() or 'Receiver stopped unexpectedly.')
+
+    def close(self): self.stop(); self.tmp.cleanup()
+
+class App:
+    def __init__(self, screen, demo):
+        self.s=screen; self.demo=demo; self.cfg=load_config(); self.b=Backend(self.cfg,demo)
+        self.page='home'; self.sel=0; self.radio_mode='FM'; self.hz=self.cfg['fm']; self.band=BANDS[0]
+        self.bins=[]; self.peaks=[]; self.floor=0; self.threshold=8; self.scan_sel=0; self.repeat=True; self.sweeps=0
+        self.notice=''; self.notice_until=0; self.running=True; self.offset=0; self.next_tune=0; self.from_scan=False
+        self.colors={}; self.setup()
+
+    def setup(self):
+        try: curses.curs_set(0)
+        except curses.error: pass
+        self.s.keypad(True); self.s.timeout(100)
+        if curses.has_colors():
+            curses.start_color()
+            try: curses.use_default_colors()
+            except curses.error: pass
+            palette=[('gold',220 if curses.COLORS>=256 else curses.COLOR_YELLOW),('muted', 245 if curses.COLORS>=256 else curses.COLOR_WHITE),('white',255 if curses.COLORS>=256 else curses.COLOR_WHITE),('green', 114 if curses.COLORS>=256 else curses.COLOR_GREEN),('red',203 if curses.COLORS>=256 else curses.COLOR_RED)]
+            for i,(name,fg) in enumerate(palette,1):
+                curses.init_pair(i,fg,curses.COLOR_BLACK); self.colors[name]=curses.color_pair(i)
+            curses.init_pair(6,curses.COLOR_BLACK,220 if curses.COLORS>=256 else curses.COLOR_YELLOW); self.colors['select']=curses.color_pair(6)
+            self.s.bkgd(' ',self.colors['white'])
+
+    def put(self,y,x,text,color='white',bold=False):
+        h,w=self.s.getmaxyx()
+        if y<0 or y>=h or x<0 or x>=w-1: return
+        a=self.colors.get(color,0)|(curses.A_BOLD if bold else 0)
+        try: self.s.addnstr(y,x,str(text),max(0,w-x-1),a)
+        except curses.error: pass
+
+    def line(self,y):
+        _,w=self.s.getmaxyx(); self.put(y,2,'─'*max(0,w-5),'muted')
+
+    def header(self,title,sub):
+        h,w=self.s.getmaxyx()
+        self.put(1,3,'ROYAL / SDR', 'gold',True); self.put(1, max(3,w-25), 'DEMO / NO RF' if self.demo else 'RECEIVE ONLY', 'red' if self.demo else 'muted')
+        self.line(2); self.put(3,3,title,'gold',True); self.put(4,3,sub,'muted'); self.line(5)
+        self.line(h-4)
+        if self.b.error: self.put(h-3,3,self.b.error,'red')
+        elif self.notice and time.monotonic()<self.notice_until: self.put(h-3,3,self.notice,'green')
+        else: self.put(h-3,3,'Device '+str(self.cfg['device'])+'  |  Gain '+str(self.cfg['gain'])+'  |  '+('ACTIVE' if self.b.mode else 'IDLE'),'muted')
+
+    def hint(self,text): self.put(self.s.getmaxyx()[0]-2,3,text,'gold')
+    def flash(self,text): self.notice=text; self.notice_until=time.monotonic()+4
+    def save(self):
+        if self.demo: return
+        try:
+            CONFIG.parent.mkdir(parents=True,exist_ok=True)
+            tmp=CONFIG.with_suffix('.tmp'); tmp.write_text(json.dumps(self.cfg,indent=2)+'\n'); tmp.replace(CONFIG)
+        except OSError as e: self.flash('Could not save settings: '+str(e))
+
+    def prompt(self,label,default=''):
+        h,w=self.s.getmaxyx(); value=str(default); pos=len(value); self.s.timeout(-1)
+        try:
+            curses.curs_set(1)
+        except curses.error: pass
+        try:
+            while True:
+                for y in (h-5,h-4,h-3,h-2):
+                    self.put(y,1,' '*(w-2))
+                self.put(h-5,3,label,'gold',True)
+                width=max(1,w-8); start=max(0,pos-width+1)
+                self.put(h-4,3,'> '+value[start:start+width]); self.put(h-2,3,'Enter confirm  |  Esc cancel','muted')
+                try: self.s.move(h-4,min(w-2,5+pos-start))
+                except curses.error: pass
+                self.s.refresh(); k=self.s.get_wch()
+                if k in ('\n','\r',curses.KEY_ENTER): return value.strip()
+                if k=='\x1b': return None
+                if k==curses.KEY_RESIZE: return None
+                if k in (curses.KEY_BACKSPACE,'\x7f','\b') and pos: value=value[:pos-1]+value[pos:]; pos-=1
+                elif k==curses.KEY_DC: value=value[:pos]+value[pos+1:]
+                elif k==curses.KEY_LEFT: pos=max(0,pos-1)
+                elif k==curses.KEY_RIGHT: pos=min(len(value),pos+1)
+                elif k==curses.KEY_HOME: pos=0
+                elif k==curses.KEY_END: pos=len(value)
+                elif k=='\x15': value=''; pos=0
+                elif isinstance(k,str) and k.isprintable() and len(value)<160: value=value[:pos]+k+value[pos:]; pos+=len(k)
+        finally:
+            self.s.timeout(100)
+            try: curses.curs_set(0)
+            except curses.error: pass
+
+    def home(self):
+        self.header('CONTROL CENTER','One receiver. Four ways to explore the spectrum.')
+        h,w=self.s.getmaxyx()
+        for i,(title,sub) in enumerate(MENU):
+            y=7+i*2
+            self.put(y,3,f' {i+1}  {title:<21}', 'select' if self.sel==i else 'gold',True)
+            self.put(y,min(30,w//2),sub,'white')
+        self.hint('↑ ↓ Navigate   Enter Open   1–6 Shortcut   Q Quit')
+
+    def enter(self,index):
+        self.b.stop(); self.b.error=''; self.offset=0; self.next_tune=0; self.from_scan=False
+        if index in (0,1): self.tune('FM' if index==0 else 'AM',self.cfg['fm' if index==0 else 'am'])
+        elif index==2: self.page='adsb'; self.b.adsb()
+        elif index==3: self.page='scan'; self.reset_scan()
+        elif index==4: self.page='settings'; self.sel=0
+        else: self.page='diag'; self.sel=0
+
+    def go_home(self):
+        self.b.stop(); self.b.error=''; self.next_tune=0; self.page='home'; self.sel=0
+
+    def tune(self,mode,hz):
+        self.page='radio'; self.radio_mode=mode; self.hz=hz; self.next_tune=0
+        if (mode=='FM' and 88_000_000<=hz<=108_000_000) or (mode=='AM' and 530_000<=hz<=1_700_000):
+            self.cfg[mode.lower()]=hz; self.save()
+        self.b.audio(mode,hz)
+        if hz<24_000_000 and self.cfg['hf']=='native': self.flash('HF requires compatible hardware; see Settings.')
+
+    def radio(self):
+        name={'FM':'FM BROADCAST','AM':'AM RADIO','NFM':'NARROWBAND FM'}[self.radio_mode]
+        self.header(name,'Live audio  /  '+('MONO WFM' if self.radio_mode=='FM' else self.radio_mode))
+        self.put(7,4,fmt(self.hz),'gold',True)
+        state='TUNING' if self.next_tune else ('MUTED' if self.b.muted and self.b.mode else 'LISTENING' if self.b.mode else 'STOPPED')
+        self.put(8,4,state,'green' if self.b.mode else 'muted')
+        h,w=self.s.getmaxyx(); width=min(38,w-20)
+        level=(0.28+0.22*math.sin(time.monotonic()*4)) if self.demo and self.b.mode else self.b.level
+        self.put(10,4,'Audio level  '+'█'*round(width*level)+'░'*(width-round(width*level)),'gold')
+        self.put(12,4,f'Volume {self.b.volume:3d}%  '+'█'*round(width*self.b.volume/100)+'░'*(width-round(width*self.b.volume/100)),'white')
+        self.put(14,4,'Tuning: ← / →   Fine: [ / ]   F: enter frequency','white')
+        self.put(15,4,'+ / - volume   M mute   S save station   L favorites','white')
+        self.put(16,4,'Space stop/start   R retry   E logs   Esc '+('scanner' if self.from_scan else 'home'),'muted')
+        if self.radio_mode=='AM' and self.hz<24_000_000: self.put(18,4,'HF mode: '+self.cfg['hf']+'  (change in Settings)','muted')
+        self.hint('← → Tune   F Direct tune   + - Volume   Esc Back   Q Quit')
+
+    def radio_key(self,k):
+        if k in (curses.KEY_LEFT,curses.KEY_RIGHT,'[',']'):
+            if self.radio_mode=='FM': step=200_000 if k in (curses.KEY_LEFT,curses.KEY_RIGHT) else 50_000
+            elif self.radio_mode=='AM': step=(10_000 if self.hz<2_000_000 else 25_000) if k in (curses.KEY_LEFT,curses.KEY_RIGHT) else 1_000
+            else: step=12_500 if k in (curses.KEY_LEFT,curses.KEY_RIGHT) else 2_500
+            self.hz=max(100_000,min(1_766_000_000,self.hz+step*(-1 if k in (curses.KEY_LEFT,'[') else 1)))
+            self.next_tune=time.monotonic()+0.30
+        elif k=='f':
+            unit='kHz' if self.radio_mode=='AM' and self.hz<2_000_000 else 'MHz'
+            v=self.prompt(f'Frequency ({unit} default; suffix MHz/kHz accepted)',self.hz/(1000 if unit=='kHz' else 1e6))
+            if v is not None:
+                try: self.tune(self.radio_mode,frequency(v,unit))
+                except ValueError as e: self.flash(str(e))
+        elif k in ('+','=','-','_'):
+            self.b.volume=max(0,min(100,self.b.volume+(5 if k in ('+','=') else -5))); self.cfg['volume']=self.b.volume; self.save()
+        elif k=='m': self.b.muted=not self.b.muted
+        elif k=='s':
+            name=self.prompt('Name this station',fmt(self.hz))
+            if name:
+                self.cfg['favorites']=[x for x in self.cfg['favorites'] if (x['mode'],x['hz'])!=(self.radio_mode,self.hz)]
+                self.cfg['favorites'].append(dict(name=name,mode=self.radio_mode,hz=self.hz)); self.save(); self.flash('Station saved.')
+        elif k=='l': self.page='favorites'; self.sel=0
+        elif k==' ':
+            if self.b.mode: self.b.stop(); self.next_tune=0
+            else: self.tune(self.radio_mode,self.hz)
+        elif k=='r': self.tune(self.radio_mode,self.hz)
+
+    def favorites(self):
+        self.header('SAVED STATIONS','Enter to listen, D to delete. Esc returns to radio.')
+        h,_=self.s.getmaxyx(); items=self.cfg['favorites']; n=max(1,h-12); start=max(0,self.sel-n+1)
+        if not items: self.put(8,4,'No saved stations yet. Press S while listening.','muted')
+        for i,x in enumerate(items[start:start+n],start):
+            self.put(7+i-start,4,f" {x['name']:<24} {fmt(x['hz']):>15}  {x['mode']}",'select' if i==self.sel else 'white')
+        self.hint('↑ ↓ Select   Enter Listen   D Delete   Esc Back')
+
+    def adsb(self):
+        self.header('AIR TRAFFIC / ADS-B','1090 MHz  /  Live local aircraft messages')
+        d=self.b.aircraft() if self.b.mode else {}; aircraft=[a for a in d.get('aircraft',[]) if (a.get('seen') or 0)<60]
+        aircraft.sort(key=lambda a:(a.get('seen') or 0))
+        self.put(7,3,f"Aircraft: {len(aircraft)}    Messages: {d.get('messages',0):,}    Refresh: automatic",'gold',True)
+        h,w=self.s.getmaxyx(); self.put(9,3,'ICAO    CALLSIGN   ALT(ft)  SPD(kt)  TRACK   LAT      LON      AGE','muted'); self.line(10)
+        count=max(1,h-16); self.offset=min(self.offset,max(0,len(aircraft)-count))
+        for i,a in enumerate(aircraft[self.offset:self.offset+count]):
+            def field(*keys):
+                for key in keys:
+                    v=a.get(key)
+                    if v is not None: return v
+                return '-'
+            def num(k):
+                v=a.get(k); return f'{v:.2f}' if isinstance(v,(float,int)) else '-'
+            age=a.get('seen'); age=f'{age:.0f}s' if isinstance(age,(float,int)) else '-'
+            self.put(11+i,3,f"{str(field('hex'))[:7]:7} {str(field('flight')).strip()[:9]:9} {str(field('alt_baro','altitude')):>7}  {str(field('gs','speed')):>7}  {str(field('track')):>5}  {num('lat'):>7}  {num('lon'):>7}  {age:>4}")
+        if not aircraft: self.put(12,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
+        self.hint('↑ ↓ Scroll   R Restart receiver   E Error details   Esc Home')
+
+    def reset_scan(self):
+        self.bins=[]; self.peaks=[]; self.scan_sel=0; self.sweeps=0; self.repeat=True; self.b.scan(self.band)
+
+    def scan_update(self):
+        result=self.b.scan_result(self.band)
+        if result is not None:
+            self.bins=[x for x in result if self.band[1]<=x[0]<self.band[2]]
+            selected=self.peaks[self.scan_sel][0] if self.peaks else None
+            self.floor,self.peaks=find_peaks(self.bins,self.threshold); self.sweeps+=1
+            self.scan_sel=next((i for i,p in enumerate(self.peaks) if p[0]==selected),0)
+            if self.repeat: self.b.scan(self.band)
+            else: self.b.stop()
+
+    def scan_page(self):
+        _,lo,hi,step,mode=self.band
+        self.header('SPECTRUM SCANNER',f'{self.band[0]}  |  {fmt(lo)} to {fmt(hi)}  |  requested bin {step/1000:g} kHz')
+        self.put(7,3,f"Sweeps: {self.sweeps}   Peaks: {len(self.peaks)}   Threshold: +{self.threshold} dB   {'SWEEPING' if self.b.mode else 'PAUSED'}",'gold',True)
+        h,w=self.s.getmaxyx(); width=min(w-8,90)
+        if self.bins:
+            levels=[]; n=len(self.bins)
+            for i in range(width):
+                group=self.bins[i*n//width:max(i*n//width+1,(i+1)*n//width)]; levels.append(max(p for _,p in group))
+            top=max(self.floor+18,max(levels)); span=max(1,top-self.floor)
+            for r in range(4):
+                threshold=self.floor+span*(4-r)/4
+                self.put(9+r,3,''.join('█' if p>=threshold else ' ' for p in levels),'gold')
+            self.put(13,3,'─'*width,'muted')
+        else: self.put(10,3,'Waiting for the first sweep. Broad ranges may take longer.','muted')
+        self.put(14,3,'FREQUENCY           ABOVE FLOOR     RELATIVE POWER','muted')
+        count=max(1,h-20); start=max(0,self.scan_sel-count+1)
+        for i,(hz,p,delta) in enumerate(self.peaks[start:start+count],start):
+            self.put(15+i-start,3,f' {fmt(hz):<19} +{delta:5.1f} dB       '+'█'*min(22,max(1,round(delta/2))), 'select' if i==self.scan_sel else 'white')
+        if self.bins and not self.peaks: self.put(15,3,'No peaks above threshold. Try lowering it with - or changing bands.','muted')
+        self.hint('B Bands  C Custom  ↑↓ Select  Enter Listen  +/- dB  Space Pause  Esc')
+
+    def scan_key(self,k):
+        if k=='b': self.page='bands'; self.sel=0
+        elif k=='c':
+            try:
+                lo=self.prompt('Start frequency (MHz)',self.band[1]/1e6)
+                if lo is None: return
+                hi=self.prompt('End frequency (MHz)',self.band[2]/1e6)
+                if hi is None: return
+                step=self.prompt('Requested bin width (kHz)',self.band[3]/1000)
+                if step is None: return
+                a,b,c=frequency(lo),frequency(hi),round(float(step)*1000)
+                if not 1000<=c<=1_000_000 or b<=a or (b-a)/c>30000 or b-a<c: raise ValueError('Invalid range/bin. Use 1–1000 kHz bins, max 30,000 bins.')
+                if a<24_000_000<=b and self.cfg['hf']=='direct': raise ValueError('Split HF and VHF scans when direct sampling is selected.')
+                m=self.prompt('Listen mode: FM, AM or NFM','NFM')
+                if m is None: return
+                if m.upper() not in ('FM','AM','NFM'): raise ValueError('Choose FM, AM or NFM.')
+                self.band=('Custom',a,b,c,m.upper()); self.reset_scan()
+            except (ValueError,OverflowError) as e: self.flash(str(e))
+        elif k==curses.KEY_UP: self.scan_sel=max(0,self.scan_sel-1)
+        elif k==curses.KEY_DOWN: self.scan_sel=min(max(0,len(self.peaks)-1),self.scan_sel+1)
+        elif k in ('+','=','-','_'):
+            self.threshold=max(2,min(40,self.threshold+(1 if k in ('+','=') else -1))); self.floor,self.peaks=find_peaks(self.bins,self.threshold); self.scan_sel=0
+        elif k==' ':
+            if self.b.mode: self.repeat=False; self.b.stop()
+            else: self.repeat=True; self.b.scan(self.band)
+        elif k=='r': self.reset_scan()
+        elif k in ('\n','\r',curses.KEY_ENTER) and self.peaks:
+            self.from_scan=True; self.tune(self.band[4],self.peaks[self.scan_sel][0])
+
+    def settings(self):
+        self.header('RECEIVER SETTINGS','Defaults work for most devices. Select a setting to change it.')
+        rows=[('Device index',self.cfg['device']),('Tuner gain',self.cfg['gain']),('PPM correction',self.cfg['ppm']),('HF reception',self.cfg['hf']),('Restore defaults','Keep saved stations')]
+        for i,(a,b) in enumerate(rows): self.put(7+i*2,3,f' {a:<20} {b}', 'select' if i==self.sel else 'white')
+        self.put(18,3,'Native: HF-capable drivers. Direct: Q-branch audio on compatible V3.','muted')
+        self.put(19,3,'HF sweeps need native/auto HF support. Ordinary sticks may lack HF.','muted')
+        self.hint('↑ ↓ Select   Enter Change   Esc Home')
+
+    def settings_key(self):
+        try:
+            if self.sel==0:
+                x=self.prompt('RTL-SDR device index',self.cfg['device'])
+                if x is None: return
+                if int(x)<0: raise ValueError('Use a nonnegative device index.')
+                self.cfg['device']=int(x)
+            elif self.sel==1:
+                x=self.prompt('Gain: auto or dB (0–50)',self.cfg['gain'])
+                if x is None: return
+                if x.lower()!='auto' and not 0<=float(x)<=50: raise ValueError('Gain must be auto or 0–50 dB.')
+                self.cfg['gain']=x.lower() if x.lower()=='auto' else str(float(x))
+            elif self.sel==2:
+                x=self.prompt('Frequency correction PPM (-200 to 200)',self.cfg['ppm'])
+                if x is None: return
+                if not -200<=int(x)<=200: raise ValueError('PPM out of range.')
+                self.cfg['ppm']=int(x)
+            elif self.sel==3: self.cfg['hf']='direct' if self.cfg['hf']=='native' else 'native'
+            else:
+                favorites=self.cfg['favorites']; self.cfg.update(DEFAULTS); self.cfg['favorites']=favorites; self.b.volume=self.cfg['volume']
+            self.save(); self.flash('Settings updated.')
+        except ValueError as e: self.flash(str(e))
+
+    def diagnostics(self):
+        self.header('DIAGNOSTICS','Software availability and receiver troubleshooting.')
+        tools=[('FM / AM','rtl_fm'),('Scanner','rtl_power'),('Receiver test','rtl_test'),('Audio','paplay / aplay / play'),('ADS-B','dump1090-mutability / readsb / dump1090-fa / dump1090')]
+        for i,(label,names) in enumerate(tools):
+            found=next((n for n in names.split(' / ') if shutil.which(n)),None)
+            self.put(7+i*2,3,f'{label:<16} '+(found or 'NOT INSTALLED'),'green' if found else 'red')
+        self.put(18,3,'Run T for a short USB receiver test (no RF mode running).','muted')
+        self.hint('T Test receiver   Esc Home')
+
+    def test(self):
+        if self.demo: self.flash('Demo: no hardware accessed.'); return
+        if not shutil.which('rtl_test'): self.flash('Install rtl-sdr first.'); return
+        self.s.timeout(100); self.flash('Testing USB receiver for 3 seconds...'); self.draw()
+        try:
+            p=subprocess.Popen(['rtl_test','-d',str(self.cfg['device'])],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+            try: out,_=p.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.terminate()
+                try: out,_=p.communicate(timeout=2)
+                except subprocess.TimeoutExpired: p.kill(); out,_=p.communicate()
+            msg=out.decode(errors='replace'); self.b.log.write_text(msg); self.page='logs'; self.offset=0
+        except OSError as e: self.flash(str(e))
+
+    def logs(self):
+        self.header('BACKEND DETAILS','Scroll to inspect receiver messages.')
+        try: lines=self.b.log.read_text(errors='replace').splitlines()
+        except OSError: lines=[]
+        h,w=self.s.getmaxyx(); count=max(1,h-12); wrapped=[]
+        for line in lines:
+            wrapped.extend(line[i:i+max(1,w-7)] for i in range(0,max(1,len(line)),max(1,w-7)))
+        self.offset=max(0,min(self.offset,max(0,len(wrapped)-count)))
+        for i,line in enumerate(wrapped[self.offset:self.offset+count]): self.put(7+i,3,line)
+        if not wrapped: self.put(7,3,'No backend messages.','muted')
+        self.hint('↑ ↓ Scroll   Esc Back')
+
+    def draw(self):
+        self.s.erase(); h,w=self.s.getmaxyx()
+        if h<24 or w<78:
+            self.put(1,1,'Resize terminal to at least 78 × 24.','gold'); self.put(3,1,'Q quit'); self.s.refresh(); return
+        if self.page=='bands':
+            self.header('SCAN BANDS','Select a ready-to-use frequency range.')
+            for i,(name,lo,hi,step,mode) in enumerate(BANDS): self.put(7+i*2,3,f' {name:<18} {fmt(lo):>14} to {fmt(hi):<14} {mode}', 'select' if i==self.sel else 'white')
+            self.hint('↑ ↓ Select   Enter Start scan   Esc Back')
+        else: {'home':self.home,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
+        self.s.refresh()
+
+    def key(self,k):
+        if isinstance(k,str): k=k.lower()
+        if k=='q' or k=='\x03': self.running=False; return
+        if k==curses.KEY_RESIZE: return
+        if k=='\x1b':
+            if self.page=='home': self.running=False
+            elif self.page=='favorites': self.page='radio'
+            elif self.page=='bands': self.page='scan'
+            elif self.page=='radio' and self.from_scan:
+                self.from_scan=False; self.next_tune=0; self.page='scan'; self.repeat=False; self.b.stop(); self.b.error=''
+            elif self.page=='logs': self.page=getattr(self,'log_return','diag'); self.offset=0
+            else: self.go_home()
+            return
+        if k=='e' and self.page in ('radio','adsb','scan','diag'):
+            self.log_return=self.page; self.page='logs'; self.offset=0; return
+        enter=k in ('\n','\r',curses.KEY_ENTER)
+        if self.page in ('home','settings','bands','favorites'):
+            n={'home':len(MENU),'settings':5,'bands':len(BANDS),'favorites':len(self.cfg['favorites'])}[self.page]
+            if k==curses.KEY_UP: self.sel=max(0,self.sel-1)
+            elif k==curses.KEY_DOWN: self.sel=min(max(0,n-1),self.sel+1)
+            elif self.page=='home' and isinstance(k,str) and k in '123456': self.enter(int(k)-1)
+            elif enter and n:
+                if self.page=='home': self.enter(self.sel)
+                elif self.page=='settings': self.settings_key()
+                elif self.page=='bands': self.band=BANDS[self.sel]; self.page='scan'; self.reset_scan()
+                else:
+                    x=self.cfg['favorites'][self.sel]; self.tune(x['mode'],x['hz'])
+            elif self.page=='favorites' and k=='d' and n:
+                del self.cfg['favorites'][self.sel]; self.sel=max(0,min(self.sel,n-2)); self.save(); self.flash('Station deleted.')
+        elif self.page=='radio': self.radio_key(k)
+        elif self.page=='scan': self.scan_key(k)
+        elif self.page=='adsb':
+            if k=='r': self.b.adsb()
+            elif k==curses.KEY_UP: self.offset=max(0,self.offset-1)
+            elif k==curses.KEY_DOWN: self.offset+=1
+        elif self.page=='diag' and k=='t': self.log_return='diag'; self.test()
+        elif self.page=='logs':
+            if k==curses.KEY_UP: self.offset=max(0,self.offset-1)
+            elif k==curses.KEY_DOWN: self.offset+=1
+
+    def run(self):
+        try:
+            while self.running:
+                self.b.check()
+                if self.next_tune and time.monotonic()>=self.next_tune: self.tune(self.radio_mode,self.hz)
+                if self.b.mode=='scan': self.scan_update()
+                self.draw()
+                try: k=self.s.get_wch()
+                except curses.error: continue
+                if self.s.getmaxyx()[0]<24 or self.s.getmaxyx()[1]<78:
+                    if k in ('q','Q','\x1b'): break
+                    continue
+                self.key(k)
+        finally: self.b.close()
+
+
+def main():
+    p=argparse.ArgumentParser(description='Royal SDR | terminal radio receiver'); p.add_argument('--demo',action='store_true',help='Run with simulated data and no SDR or audio tools'); p.add_argument('--version',action='version',version=VERSION); args=p.parse_args()
+    if not sys.stdin.isatty() or not sys.stdout.isatty(): p.error('Run this program inside an interactive terminal.')
+    def terminate(signum, frame): raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM,terminate)
+    signal.signal(signal.SIGHUP,terminate)
+    try: curses.wrapper(lambda s: App(s,args.demo).run())
+    except KeyboardInterrupt: pass
+    except curses.error as e: print(f'Terminal error: {e}. Try a larger terminal and a valid TERM setting.',file=sys.stderr); return 1
+    return 0
+
+if __name__=='__main__': sys.exit(main())
