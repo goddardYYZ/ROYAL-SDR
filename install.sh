@@ -14,14 +14,31 @@ trap 'printf "Installation stopped at line %s. Check the error above and rerun.\
 
 [[ $EUID -ne 0 ]] || die 'Run as your normal user, not with sudo.'
 [[ -t 0 && -t 1 ]] || die 'Run in an interactive terminal (not directly through a pipe).'
-has apt-get && has sudo || die 'This installer supports Debian/Ubuntu/Linux Mint with APT and sudo.'
+# Detect only the expected managed checkout, without contacting GitHub.
+installed() {
+    local branch_name="$1" dir="$base/$1"
+    [[ ! -L "$dir" && -d "$dir/.git" && -f "$dir/royal_sdr.py" ]] || return 1
+    has git || return 1
+    [[ $(git -C "$dir" remote get-url origin 2>/dev/null) == "$repo" ]] || return 1
+    [[ $(git -C "$dir" branch --show-current 2>/dev/null) == "$branch_name" ]] || return 1
+    if [[ $branch_name == testing ]]; then
+        [[ -f "$dir/airband.py" ]] || return 1
+    fi
+    return 0
+}
+status() {
+    if installed "$1"; then printf 'installed'; else printf 'not installed'; fi
+}
 
 if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR:-}" ]]; then
     printf '\033[1;33mROYAL / SDR\033[0m\n'
 else
     printf 'ROYAL / SDR\n'
 fi
-printf 'Interactive installer\n\n1) Stable (main)\n2) Experimental (testing)\n3) Exit\n\n'
+printf 'Interactive installer / launcher\n\n'
+printf '1) Stable (main)          [%s]\n' "$(status main)"
+printf '2) Experimental (testing) [%s]\n' "$(status testing)"
+printf '3) Exit\n\n'
 while true; do
     read -r -p 'Select version [1]: ' choice
     case "${choice:-1}" in
@@ -33,6 +50,32 @@ while true; do
 done
 target="$base/$branch"
 printf '\nBranch: %s\nInstall directory: %s\nCommand: %s\n' "$branch" "$target" "$launcher"
+if installed "$branch"; then
+    printf '\nExisting installation detected.\n'
+    printf '1) Start ROYAL SDR\n2) Start demo mode\n3) Update / repair installation\n4) Exit\n\n'
+    while true; do
+        read -r -p 'Choose [1]: ' action
+        case "${action:-1}" in
+            1|2)
+                if ! has python3; then
+                    warn 'Python 3 is missing. Choose 3 to repair the installation.'
+                    continue
+                fi
+                # Launch the verified local checkout without sudo, APT or a Git pull.
+                if [[ ${action:-1} == 2 ]]; then
+                    exec python3 "$target/royal_sdr.py" --demo
+                else
+                    exec python3 "$target/royal_sdr.py"
+                fi
+                ;;
+            3) break ;;
+            4|q|Q) exit 0 ;;
+            *) printf 'Choose 1, 2, 3 or 4.\n' ;;
+        esac
+    done
+fi
+
+has apt-get && has sudo || die 'Installation and repair require APT and sudo (Debian/Ubuntu/Linux Mint).'
 ask 'Install/update software and required APT packages?' || exit 0
 
 # Refuse to touch a different repository, branch or locally modified checkout.
