@@ -6,9 +6,12 @@ import math
 import os
 from pathlib import Path
 import socket
+import re
+import shutil
+import subprocess
 import tempfile
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 BASE = "https://davidmegginson.github.io/ourairports-data/"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "royal-sdr-testing" / "airband.json"
@@ -54,8 +57,83 @@ def gps_fix(timeout=12):
                 if len(pending) > 65536:
                     pending = b""
     except OSError as exc:
-        raise RuntimeError("GPSD unavailable or no fix. Use L for manual location.") from exc
-    raise RuntimeError("No valid GPS fix. Use L or try G again outdoors.")
+        raise RuntimeError("GPSD unavailable or no fix. Use W for Wi-Fi or L for manual location.") from exc
+    raise RuntimeError("No valid GPS fix. Use W for Wi-Fi or L for manual location.")
+
+
+WIFI_URL = "https://api.beacondb.net/v1/geolocate"
+
+
+def wifi_access_points(output):
+    """Pick up to 20 distinct, globally administered APs by signal percentage."""
+    found = {}
+    for line in output.splitlines():
+        try:
+            mac, strength = line.strip().rsplit(":", 1)
+            mac = mac.upper()
+            strength = int(strength)
+            if not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
+                continue
+            if int(mac[:2], 16) & 3 or mac == "00:00:00:00:00:00" or not 1 <= strength <= 100:
+                continue
+            found[mac] = max(found.get(mac, 0), strength)
+        except ValueError:
+            continue
+    # nmcli supplies a percentage, not dBm; use it to rank APs, not as RSSI.
+    return [{"macAddress": mac} for mac in sorted(found, key=lambda m: (-found[m], m))[:20]]
+
+
+def wifi_fix():
+    """Request an approximate location using local Wi-Fi scan results."""
+    if not shutil.which("nmcli"):
+        raise RuntimeError("Wi-Fi positioning needs NetworkManager (nmcli).")
+    try:
+        scan = subprocess.run(
+            ["nmcli", "-t", "-e", "no", "-f", "BSSID,SIGNAL", "device", "wifi", "list", "--rescan", "yes"],
+            capture_output=True, text=True, timeout=15, check=True,
+            env=dict(os.environ, LC_ALL="C"),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("Wi-Fi scan failed. Check that Wi-Fi is enabled.") from exc
+    points = wifi_access_points(scan.stdout)
+    if len(points) < 2:
+        raise RuntimeError("Not enough usable Wi-Fi access points.")
+    body = json.dumps({"wifiAccessPoints": points, "considerIp": False,
+                       "fallbacks": {"ipf": False, "lacf": False}}).encode("utf-8")
+    request = Request(WIFI_URL, data=body, headers={
+        "Content-Type": "application/json", "User-Agent": "Royal-SDR/1.1-dev"
+    }, method="POST")
+    try:
+        with urlopen(request, timeout=12) as response:
+            payload = response.read(65537)
+        if len(payload) > 65536:
+            raise ValueError("Oversize response")
+        result = json.loads(payload)
+        if result.get("fallback"):
+            raise ValueError("Non-Wi-Fi fallback")
+        loc = coordinates(result["location"]["lat"], result["location"]["lng"])
+        accuracy = float(result["accuracy"])
+        if not math.isfinite(accuracy) or not 0 < accuracy <= 10000:
+            raise ValueError("Unusable accuracy")
+        return loc, accuracy
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise RuntimeError("No usable Wi-Fi fix from beaconDB. Check internet or use L.") from exc
+
+
+def automatic_fix(allow_wifi=False, wifi_only=False, progress=None):
+    """GPS first; only query Wi-Fi after explicit user opt-in."""
+    if wifi_only and not allow_wifi:
+        raise RuntimeError("Wi-Fi positioning not authorized.")
+    if not wifi_only:
+        try:
+            return gps_fix(), "GPS"
+        except RuntimeError:
+            if not allow_wifi:
+                raise
+    if progress:
+        progress("Scanning Wi-Fi / querying beaconDB...")
+    loc, accuracy = wifi_fix()
+    return loc, "Wi-Fi (~{:.0f} m)".format(accuracy)
 
 
 def csv_rows(data):
