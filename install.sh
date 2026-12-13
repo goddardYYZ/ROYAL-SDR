@@ -10,6 +10,28 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ask() { local answer; read -r -p "$1 [y/N] " answer </dev/tty || return 1; [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; }
 has() { command -v "$1" >/dev/null 2>&1; }
 decoder() { has dump1090-mutability || has readsb || has dump1090-fa || has dump1090; }
+# FM helpers are optional so a failed build never prevents basic reception.
+install_fm_tools() (
+    set -e
+    local work dest
+    dest="${XDG_DATA_HOME:-$HOME/.local/share}/royal-sdr/fm-tools"
+    sudo apt-get install -y build-essential meson ninja-build pkg-config libliquid-dev libsndfile1-dev nlohmann-json3-dev || exit 1
+    work=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$work"' EXIT
+    mkdir -p "$dest" || exit 1
+    if [[ ! -x "$dest/royal-fm-demux" ]]; then
+        git clone --depth 1 https://github.com/windytan/stereodemux.git "$work/stereodemux" &&
+        meson setup "$work/stereodemux/build" "$work/stereodemux" --wrap-mode=nodownload &&
+        meson compile -C "$work/stereodemux/build" -j 2 &&
+        install -m 755 "$work/stereodemux/build/demux" "$dest/royal-fm-demux" || exit 1
+    fi
+    if [[ ! -x "$dest/redsea" ]] && ! has redsea; then
+        git clone --depth 1 --branch v1.0.1 https://github.com/windytan/redsea.git "$work/redsea" &&
+        meson setup "$work/redsea/build" "$work/redsea" --wrap-mode=nodownload &&
+        meson compile -C "$work/redsea/build" -j 2 &&
+        install -m 755 "$work/redsea/build/redsea" "$dest/redsea" || exit 1
+    fi
+)
 trap 'printf "Installation stopped at line %s. Check the error above and rerun.\n" "$LINENO" >&2' ERR
 
 [[ $EUID -ne 0 ]] || die 'Run as your normal user, not with sudo.'
@@ -138,6 +160,20 @@ if [[ $branch == testing ]]; then
     fi
 fi
 
+if [[ $branch == testing ]]; then
+    fm_dest="${XDG_DATA_HOME:-$HOME/.local/share}/royal-sdr/fm-tools"
+    if [[ ! -x "$fm_dest/royal-fm-demux" ]] || { [[ ! -x "$fm_dest/redsea" ]] && ! has redsea; }; then
+        if ask 'Install FM stereo and RDS decoders from upstream source (recommended)?'; then
+            if ! install_fm_tools; then
+                warn 'FM decoder build failed; legacy mono audio remains available. See README for details.'
+                partial=1
+            fi
+        else
+            warn 'FM stereo/RDS installation skipped; legacy mono remains available.'
+        fi
+    fi
+fi
+
 printf '\n[2/4] Downloading ROYAL SDR (%s)...\n' "$branch"
 mkdir -p "$base"
 if [[ -d "$target/.git" ]]; then
@@ -160,7 +196,7 @@ if ! has paplay && ! has aplay && ! has play; then
 fi
 python3 "$target/royal_sdr.py" --version
 if [[ $branch == testing ]]; then
-    (cd "$target" && python3 -c 'import airband')
+    (cd "$target" && python3 -c 'import airband, fm_stereo')
 fi
 
 printf '\n[4/4] Creating launch command...\n'
@@ -176,7 +212,7 @@ mv -f -- "$tmp" "$bin/$launcher"
 trap - EXIT
 
 if [[ $partial == 1 ]]; then
-    printf '\nInstalled with limited features (ADS-B decoder missing).\n'
+    printf '\nInstalled with limited features (see warnings above).\n'
 else
     printf '\nInstallation complete.\n'
 fi
