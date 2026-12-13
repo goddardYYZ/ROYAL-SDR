@@ -12,7 +12,7 @@
 | AM | Broadcast AM on compatible hardware and VHF airband |
 | ADS-B | Local 1090 MHz aircraft tracking |
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
-| Airband (testing) | Nearby civil airport voice channels, GPSD or manual location |
+| Airband (testing) | Nearby civil airport voice channels, GPSD, Wi-Fi or manual location |
 
 
 
@@ -60,11 +60,15 @@ Home: Up/Down, Enter, or shortcuts 1–7. Q quits; Esc returns to the previous s
 
 ### Civil VHF airband (experimental)
 
-Open menu **7**. Press G to request a GPS fix, or L to enter latitude and longitude in decimal degrees. The program lists airport voice channels within 100 km by default, sorted by airport distance. R changes the radius (1–500 km); U refreshes the directory using the current location. Select with Up/Down and Enter to listen in AM; Esc returns to the list. F tunes manually without downloading data.
+Open menu **7**. Press G for automatic positioning (GPS first, Wi-Fi fallback if authorized), W for Wi-Fi only, or L to enter latitude and longitude in decimal degrees. The program lists airport voice channels within 100 km by default, sorted by airport distance. R changes the radius (1–500 km); U refreshes the directory using the current location. Select with Up/Down and Enter to listen in AM; Esc returns to the list. F tunes manually without downloading data.
 
-Optional USB GPS: install `gpsd gpsd-clients` (Debian/Ubuntu), connect a GNSS receiver and ensure GPSD is running on localhost port 2947. Check `cgps -s` for a valid 2D/3D fix. GPSD setup depends on the receiver and distro. The RTL-SDR itself does not provide GPS fixes. If no GPS is available or the fix times out, use L.
+Optional USB GPS: install `gpsd gpsd-clients` (Debian/Ubuntu), connect a GNSS receiver and ensure GPSD is running on localhost port 2947. Check `cgps -s` for a valid 2D/3D fix. GPSD setup depends on the receiver and distro. The RTL-SDR itself does not provide GPS fixes. If no GPS is available or the fix times out, the app can try Wi-Fi positioning with your permission, or use L for manual coordinates.
 
-The first real lookup downloads the worldwide [OurAirports public-domain data](https://ourairports.com/data/) over HTTPS. The parsed directory is cached in `${XDG_CACHE_HOME:-~/.cache}/royal-sdr-testing/airband.json`; subsequent searches work offline. Location is not sent to a lookup service or saved to disk. The download host can see ordinary network metadata such as IP address. Demo mode uses synthetic channels without GPS, network or SDR hardware.
+**Wi-Fi positioning (optional):** On Linux systems using NetworkManager, ensure Wi-Fi is enabled and `nmcli` is installed (Ubuntu/Debian package `network-manager`; do not replace a working network stack just for this feature). Check `nmcli device status`. Press G and authorize Wi-Fi fallback for the current session, or W to skip GPS. A valid GPS fix always takes precedence in automatic mode. No API key is required.
+
+The app scans local access-point BSSIDs using nmcli and sends up to 20 distinct globally administered access-point MAC addresses over HTTPS to [beaconDB](https://beacondb.net/). Signal percentages are used only to rank the access points. No SSIDs, passwords, or GPS coordinates are included in that request. The provider receives your IP address as part of the connection; see its [privacy notice](https://beacondb.net/privacy/). Wi-Fi lookup is opt-in per session, requires internet, and does not run continuously or submit training data. The app requests no IP/cell fallback and rejects explicitly marked fallback results and reported accuracy worse than 10 km. The display shows the provider's estimated accuracy; this is not a guaranteed error bound. Coverage varies and a Wi-Fi fix is not guaranteed. If unavailable, use manual location. Demo mode simulates both GPS and Wi-Fi without accessing hardware or the network.
+
+The first real lookup downloads the worldwide [OurAirports public-domain data](https://ourairports.com/data/) over HTTPS. The parsed directory is cached in `${XDG_CACHE_HOME:-~/.cache}/royal-sdr-testing/airband.json`; subsequent searches using manual coordinates, GPS or an already acquired position work offline. Coordinates are not sent to the airport directory provider or saved to disk by Royal SDR; Wi-Fi positioning separately shares access-point identifiers as described above. The download host can see ordinary network metadata such as IP address. Demo mode uses synthetic channels without GPS, network or SDR hardware.
 
 Only civil VHF voice entries from 118 MHz inclusive to 137 MHz exclusive are shown. Frequency values are used as supplied; 8.33 kHz channel-designator conversion is not implemented. Directory coverage and accuracy vary; airport distance is not reception range. Not an authoritative aviation source or suitable for navigation or safety-critical use. Observe local laws regarding reception and disclosure. The receiver is receive-only.
 
