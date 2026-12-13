@@ -456,7 +456,7 @@ class App:
         except queue.Empty: return
         self.air_busy=False
         if error:
-            if loc != self.air_location:
+            if loc is not None and loc != self.air_location:
                 self.air_rows=[]; self.air_sel=0; self.air_source=''
             if loc is not None: self.air_location=loc
             self.air_status='Lookup failed: '+error
