@@ -22,7 +22,7 @@ import time
 
 VERSION = '1.1-dev'
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'royal-sdr-testing' / 'settings.json'
-DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75)
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
@@ -61,6 +61,7 @@ def load_config():
         d['hf'] = d['hf'] if d['hf'] in ('native','direct') else 'native'
         d['fm_stereo'] = d['fm_stereo'] if isinstance(d['fm_stereo'],bool) else True
         d['fm_deemphasis'] = 50 if d['fm_deemphasis']==50 else 75
+        d['fm_blend'] = d['fm_blend'] if d['fm_blend'] in (25,50,75,100) else 50
         for k in ('fm','am'): d[k] = frequency(d[k],'Hz')
         d['favorites'] = [x for x in d['favorites'] if isinstance(x,dict) and x.get('mode') in ('FM','AM','NFM') and isinstance(x.get('hz'),int) and 100_000 <= x['hz'] <= 1_766_000_000 and isinstance(x.get('name'),str)]
         return d
@@ -200,7 +201,7 @@ class Backend:
                 if not data: continue
                 pcm = array.array('h'); pcm.frombytes(data)
                 if channels==2 and sys.byteorder!='little': pcm.byteswap()
-                if channels==2 and not self.config['fm_stereo']: fm_stereo.pcm_mono(pcm)
+                if channels==2: fm_stereo.pcm_blend(pcm,self.config['fm_blend'] if self.config['fm_stereo'] else 0)
                 rms = math.sqrt(sum(x*x for x in pcm)/len(pcm))
                 self.level = min(1,rms/12000)
                 volume = 0 if self.muted else self.volume/100
@@ -231,7 +232,7 @@ class Backend:
             decoder=fm_stereo.tool('redsea')
             if decoder:
                 try:
-                    self.rds_job=self.spawn([decoder,'--input','mpx','-r',str(fm_stereo.MPX_RATE)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0)
+                    self.rds_job=self.spawn([decoder,'-i','mpx','-r',str(fm_stereo.MPX_RATE),'-p','-E']+(['-u'] if self.config['fm_deemphasis']==75 else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0)
                 except OSError:
                     self.rds_note='RDS decoder could not start; audio continues.'
             else:
@@ -478,12 +479,17 @@ class App:
             data=self.b.rds if self.b.fm_path and not self.next_tune else {}
             fresh=bool(data) and (self.demo or time.monotonic()-data.get('seen',0)<20)
             if not fresh: data={}
-            self.put(9,4,'Station: '+(data.get('ps') or ('Waiting for RDS...' if self.b.fm_path else 'RDS unavailable'))+'  '+data.get('prog_type',''),'gold')
-            text=data.get('radiotext','')
+            station=data.get('ps') or ('~'+data['partial_ps'] if data.get('partial_ps') else data.get('pi'))
+            status=self.b.rds_note or ('Waiting for RDS groups...' if self.b.fm_path else 'RDS unavailable')
+            self.put(9,4,'Station: '+(station or status)+'  '+data.get('prog_type',''),'gold')
+            text=data.get('radiotext') or ('~'+data['partial_radiotext'] if data.get('partial_radiotext') else '')
             self.put(11,4,'RDS: '+(text or self.b.rds_note or self.b.fm_note or 'No broadcast text yet'),'muted')
             track=' / '.join(x for x in (data.get('artist'),data.get('title')) if x)
             self.put(13,4,'Now playing: '+(track or 'Not provided by station'),'white')
-            self.put(18,4,f'T stereo/mono   D de-emphasis ({self.cfg["fm_deemphasis"]} us)   E logs','muted')
+            bler=data.get('bler'); groups=data.get('groups',0)
+            quality=f'RDS groups: {groups}   BLER: '+(f'{bler:g}%' if bler is not None else '--')
+            self.put(17,4,quality+'   Gain: '+str(self.cfg['gain']),'gold')
+            self.put(18,4,f'T mono/stereo  B blend {self.cfg["fm_blend"]}%  G gain  D {self.cfg["fm_deemphasis"]}us','muted')
         self.put(14,4,'Tuning: ← / →   Fine: [ / ]   F: enter frequency','white')
         self.put(15,4,'+ / - volume   M mute   S save station   L favorites','white')
         self.put(16,4,'Space stop/start   R retry   E logs   Esc '+('airband' if self.from_airband else 'scanner' if self.from_scan else 'home'),'muted')
@@ -514,6 +520,18 @@ class App:
         elif k=='t' and self.radio_mode=='FM':
             self.cfg['fm_stereo']=not self.cfg['fm_stereo']; self.save()
             self.flash('Stereo output' if self.cfg['fm_stereo'] else 'Mono output (less hiss on weak stations)')
+        elif k=='b' and self.radio_mode=='FM':
+            choices=(25,50,75,100); self.cfg['fm_blend']=choices[(choices.index(self.cfg['fm_blend'])+1)%len(choices)]; self.cfg['fm_stereo']=True; self.save()
+            self.flash(f'Stereo separation: {self.cfg["fm_blend"]}%')
+        elif k=='g' and self.radio_mode=='FM':
+            value=self.prompt('Tuner gain: auto or dB (0-50)',self.cfg['gain'])
+            if value is not None:
+                try:
+                    value=value.lower()
+                    if value!='auto' and not 0<=float(value)<=50: raise ValueError
+                    self.cfg['gain']=value if value=='auto' else str(float(value)); self.save()
+                    if self.b.mode: self.tune(self.radio_mode,self.hz)
+                except ValueError: self.flash('Use auto or a gain between 0 and 50 dB.')
         elif k=='d' and self.radio_mode=='FM':
             self.cfg['fm_deemphasis']=50 if self.cfg['fm_deemphasis']==75 else 75; self.save()
             if self.b.mode: self.tune(self.radio_mode,self.hz)
