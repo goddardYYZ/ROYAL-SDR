@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1-dev (testing)
+
+- Add dedicated civil VHF airband screen and AM listening.
+- Nearby airport channel directory using local GPSD or manual coordinates, with adjustable radius.
+- Worldwide OurAirports data cached locally for offline searches; synthetic demo mode.
+- Separate configuration and cache paths for testing.
+- No physical GPS or receiver validation yet.
+
 ## 1.0 - 2026-12-13
 
 - Initial terminal receiver with FM, AM, ADS-B and spectrum scanning.
