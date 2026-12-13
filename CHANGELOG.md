@@ -2,6 +2,9 @@
 
 ## 1.1-dev (testing)
 
+- Add 48 kHz stereo FM, RDS/RBDS station and RadioText display, optional RT+ artist/title, mono toggle and 75/50 microsecond de-emphasis.
+- Offer optional upstream FM decoder builds in the testing installer; legacy mono remains available without stereodemux.
+
 - Detect existing managed installations and launch normal or demo mode directly from the installer without updating.
 
 - Add interactive APT installer for stable or testing, with isolated checkouts, launch commands, and optional location dependencies.
