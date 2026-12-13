@@ -2,6 +2,8 @@
 
 ## 1.1-dev (testing)
 
+- Add interactive APT installer for stable or testing, with isolated checkouts, launch commands, and optional location dependencies.
+
 - Add dedicated civil VHF airband screen and AM listening.
 - Nearby airport channel directory using local GPSD, optional Wi-Fi positioning or manual coordinates, with adjustable radius.
 - GPS-first automatic location; session opt-in for beaconDB via NetworkManager, Wi-Fi-only shortcut and estimated accuracy display.
