@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# ROYAL SDR installer for Debian/Ubuntu-based Linux.
+set -Eeuo pipefail
+
+repo='https://github.com/goddardYYZ/ROYAL-SDR.git'
+base="${XDG_DATA_HOME:-$HOME/.local/share}/royal-sdr/repos"
+bin="$HOME/.local/bin"
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+ask() { local answer; read -r -p "$1 [y/N] " answer </dev/tty || return 1; [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; }
+has() { command -v "$1" >/dev/null 2>&1; }
+decoder() { has dump1090-mutability || has readsb || has dump1090-fa || has dump1090; }
+trap 'printf "Installation stopped at line %s. Check the error above and rerun.\n" "$LINENO" >&2' ERR
+
+[[ $EUID -ne 0 ]] || die 'Run as your normal user, not with sudo.'
+[[ -t 0 && -t 1 ]] || die 'Run in an interactive terminal (not directly through a pipe).'
+has apt-get && has sudo || die 'This installer supports Debian/Ubuntu/Linux Mint with APT and sudo.'
+
+if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR:-}" ]]; then
+    printf '\033[1;33mROYAL / SDR\033[0m\n'
+else
+    printf 'ROYAL / SDR\n'
+fi
+printf 'Interactive installer\n\n1) Stable (main)\n2) Experimental (testing)\n3) Exit\n\n'
+while true; do
+    read -r -p 'Select version [1]: ' choice
+    case "${choice:-1}" in
+        1|main) branch=main; launcher=royal-sdr; break ;;
+        2|testing) branch=testing; launcher=royal-sdr-testing; break ;;
+        3|q|Q) exit 0 ;;
+        *) printf 'Choose 1, 2 or 3.\n' ;;
+    esac
+done
+target="$base/$branch"
+printf '\nBranch: %s\nInstall directory: %s\nCommand: %s\n' "$branch" "$target" "$launcher"
+ask 'Install/update software and required APT packages?' || exit 0
+
+# Refuse to touch a different repository, branch or locally modified checkout.
+if [[ -e "$target" || -L "$target" ]]; then
+    [[ ! -L "$target" && -d "$target/.git" ]] || die "Existing directory is not a managed checkout: $target"
+    has git || die 'Git is needed to verify the existing checkout.'
+    [[ $(git -C "$target" remote get-url origin) == "$repo" ]] || die 'Existing checkout has a different origin.'
+    [[ $(git -C "$target" branch --show-current) == "$branch" ]] || die 'Existing checkout is on a different branch.'
+    [[ -z $(git -C "$target" status --porcelain) ]] || die 'Local changes detected. Commit or move them before updating.'
+fi
+managed='# Managed by ROYAL SDR installer'
+if [[ -e "$bin/$launcher" || -L "$bin/$launcher" ]]; then
+    [[ ! -L "$bin/$launcher" && -f "$bin/$launcher" ]] || die "Unexpected launcher at $bin/$launcher"
+    if ! grep -Fxq "$managed" "$bin/$launcher"; then
+        ask "Replace existing launcher $bin/$launcher?" || die 'Existing launcher left unchanged.'
+    fi
+fi
+
+printf '\n[1/4] Installing core dependencies...\n'
+sudo apt-get update
+sudo apt-get install -y git python3 rtl-sdr ca-certificates
+if ! has paplay && ! has aplay && ! has play; then
+    sudo apt-get install -y pulseaudio-utils
+fi
+
+partial=0
+if ! decoder; then
+    candidate=$(apt-cache policy dump1090-mutability | awk '/Candidate:/ {print $2; exit}')
+    if [[ -n $candidate && $candidate != '(none)' ]]; then
+        # A fresh decoder should not automatically take ownership of the dongle.
+        printf 'dump1090-mutability dump1090-mutability/auto-start boolean false\n' |
+            sudo debconf-set-selections
+        sudo apt-get install -y dump1090-mutability
+    else
+        warn 'No dump1090-mutability package in enabled repositories. ADS-B needs a compatible RTL-enabled decoder.'
+    fi
+fi
+if ! decoder; then
+    ask 'Continue without ADS-B support?' || die 'Install a compatible decoder and rerun.'
+    partial=1
+fi
+if has systemctl && systemctl is-active --quiet dump1090-mutability.service; then
+    warn 'An existing ADS-B service is running and may own the dongle. Stop it yourself if needed.'
+fi
+if [[ $branch == testing ]]; then
+    if ! has gpsd || ! has cgps; then
+        if ask 'Install optional GPSD and GPS clients for USB GPS support?'; then
+            sudo apt-get install -y gpsd gpsd-clients
+        else
+            warn 'GPSD installation skipped; manual coordinates and Wi-Fi still work when available.'
+        fi
+    fi
+    if ! has nmcli; then
+        warn 'Wi-Fi positioning needs NetworkManager. Installing it can affect your network setup.'
+        if ask 'Install optional NetworkManager for Wi-Fi positioning?'; then
+            sudo apt-get install -y network-manager
+        else
+            warn 'Wi-Fi positioning unavailable without nmcli; manual location still works.'
+        fi
+    fi
+fi
+
+printf '\n[2/4] Downloading ROYAL SDR (%s)...\n' "$branch"
+mkdir -p "$base"
+if [[ -d "$target/.git" ]]; then
+    git -C "$target" pull --ff-only origin "$branch"
+else
+    git clone --single-branch --branch "$branch" "$repo" "$target"
+fi
+[[ -f "$target/royal_sdr.py" ]] || die 'Missing application entry point.'
+if [[ $branch == testing ]]; then
+    [[ -f "$target/airband.py" ]] || die 'Missing testing airband module.'
+fi
+
+printf '\n[3/4] Checking installation...\n'
+python3 -c 'import sys, curses; assert sys.version_info >= (3, 8), "Python 3.8 or newer required"'
+for tool in rtl_fm rtl_power rtl_test; do
+    has "$tool" || die "Missing receiver tool: $tool"
+done
+if ! has paplay && ! has aplay && ! has play; then
+    die 'No supported audio player available.'
+fi
+python3 "$target/royal_sdr.py" --version
+
+printf '\n[4/4] Creating launch command...\n'
+mkdir -p "$bin"
+tmp=$(mktemp "$bin/.$launcher.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+{
+    printf '#!/usr/bin/env bash\n%s\n' "$managed"
+    printf 'exec python3 %q "$@"\n' "$target/royal_sdr.py"
+} > "$tmp"
+chmod 755 "$tmp"
+mv -f -- "$tmp" "$bin/$launcher"
+trap - EXIT
+
+if [[ $partial == 1 ]]; then
+    printf '\nInstalled with limited features (ADS-B decoder missing).\n'
+else
+    printf '\nInstallation complete.\n'
+fi
+printf 'Launch: %s\nDemo:   %s --demo\n' "$bin/$launcher" "$bin/$launcher"
+case ":$PATH:" in
+    *":$bin:"*) printf 'You can also type: %s\n' "$launcher" ;;
+    *) printf 'To use the short command, add ~/.local/bin to your PATH.\n' ;;
+esac
+printf 'For updates, rerun this installer and select the same branch.\n'
+printf 'Hardware and audio setup may still be needed; use Diagnostics in the app.\n\n'
+printf '1) Start ROYAL SDR\n2) Start demo mode\n3) Finish\n'
+read -r -p 'Choose [1]: ' choice
+case "${choice:-1}" in
+    1) exec "$bin/$launcher" ;;
+    2) exec "$bin/$launcher" --demo ;;
+    *) exit 0 ;;
+esac
