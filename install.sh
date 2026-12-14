@@ -43,9 +43,7 @@ installed() {
     has git || return 1
     [[ $(git -C "$dir" remote get-url origin 2>/dev/null) == "$repo" ]] || return 1
     [[ $(git -C "$dir" branch --show-current 2>/dev/null) == "$branch_name" ]] || return 1
-    if [[ $branch_name == testing ]]; then
-        [[ -f "$dir/airband.py" ]] || return 1
-    fi
+    # Recognize earlier stable installations so they can be repaired/upgraded.
     return 0
 }
 status() {
@@ -84,6 +82,7 @@ if installed "$branch"; then
                     continue
                 fi
                 # Launch the verified local checkout without sudo, APT or a Git pull.
+                export ROYAL_SDR_CHANNEL="$branch"
                 if [[ ${action:-1} == 2 ]]; then
                     exec python3 "$target/royal_sdr.py" --demo
                 else
@@ -130,7 +129,7 @@ if ! decoder; then
         # A fresh decoder should not automatically take ownership of the dongle.
         printf 'dump1090-mutability dump1090-mutability/auto-start boolean false\n' |
             sudo debconf-set-selections
-        sudo apt-get install -y dump1090-mutability
+        sudo apt-get install -y dump1090-mutability || warn 'ADS-B decoder package installation failed.'
     else
         warn 'No dump1090-mutability package in enabled repositories. ADS-B needs a compatible RTL-enabled decoder.'
     fi
@@ -142,10 +141,9 @@ fi
 if has systemctl && systemctl is-active --quiet dump1090-mutability.service; then
     warn 'An existing ADS-B service is running and may own the dongle. Stop it yourself if needed.'
 fi
-if [[ $branch == testing ]]; then
-    if ! has gpsd || ! has cgps; then
+if ! has gpsd || ! has cgps; then
         if ask 'Install optional GPSD and GPS clients for USB GPS support?'; then
-            sudo apt-get install -y gpsd gpsd-clients
+            if ! sudo apt-get install -y gpsd gpsd-clients; then warn 'GPSD installation failed; other location methods remain available.'; partial=1; fi
         else
             warn 'GPSD installation skipped; manual coordinates and Wi-Fi still work when available.'
         fi
@@ -153,14 +151,12 @@ if [[ $branch == testing ]]; then
     if ! has nmcli; then
         warn 'Wi-Fi positioning needs NetworkManager. Installing it can affect your network setup.'
         if ask 'Install optional NetworkManager for Wi-Fi positioning?'; then
-            sudo apt-get install -y network-manager
+            if ! sudo apt-get install -y network-manager; then warn 'NetworkManager installation failed; other location methods remain available.'; partial=1; fi
         else
             warn 'Wi-Fi positioning unavailable without nmcli; manual location still works.'
         fi
     fi
-fi
 
-if [[ $branch == testing ]]; then
     if ! python3 -c 'import numpy, scipy' >/dev/null 2>&1; then
         if ! sudo apt-get install -y python3-numpy python3-scipy; then
             warn 'IQ DSP dependencies unavailable; rtl_fm fallback remains available.'
@@ -178,7 +174,6 @@ if [[ $branch == testing ]]; then
             warn 'FM stereo/RDS installation skipped; legacy mono remains available.'
         fi
     fi
-fi
 
 printf '\n[2/4] Downloading ROYAL SDR (%s)...\n' "$branch"
 mkdir -p "$base"
@@ -188,22 +183,20 @@ else
     git clone --single-branch --branch "$branch" "$repo" "$target"
 fi
 [[ -f "$target/royal_sdr.py" ]] || die 'Missing application entry point.'
-if [[ $branch == testing ]]; then
-    [[ -f "$target/airband.py" ]] || die 'Missing testing airband module.'
-fi
+for module in airband fm_stereo fm_iq adsb_radar release_info; do
+    [[ -f "$target/$module.py" ]] || die "Missing application module: $module"
+done
 
 printf '\n[3/4] Checking installation...\n'
 python3 -c 'import sys, curses; assert sys.version_info >= (3, 8), "Python 3.8 or newer required"'
-for tool in rtl_fm rtl_power rtl_test; do
+for tool in rtl_fm rtl_sdr rtl_power rtl_test; do
     has "$tool" || die "Missing receiver tool: $tool"
 done
 if ! has paplay && ! has aplay && ! has play; then
     die 'No supported audio player available.'
 fi
-python3 "$target/royal_sdr.py" --version
-if [[ $branch == testing ]]; then
-    (cd "$target" && python3 -c 'import airband, fm_stereo, fm_iq')
-fi
+ROYAL_SDR_CHANNEL="$branch" python3 "$target/royal_sdr.py" --version
+(cd "$target" && ROYAL_SDR_CHANNEL="$branch" python3 -c 'import airband, fm_stereo, fm_iq, adsb_radar, release_info')
 
 printf '\n[4/4] Creating launch command...\n'
 mkdir -p "$bin"
@@ -211,6 +204,7 @@ tmp=$(mktemp "$bin/.$launcher.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 {
     printf '#!/usr/bin/env bash\n%s\n' "$managed"
+    printf 'export ROYAL_SDR_CHANNEL=%q\n' "$branch"
     printf 'exec python3 %q "$@"\n' "$target/royal_sdr.py"
 } > "$tmp"
 chmod 755 "$tmp"
