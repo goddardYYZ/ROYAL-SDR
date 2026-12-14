@@ -76,3 +76,58 @@ def ring_cells(rx,ry):
             x,y=plot_cell(fraction,deg,1,rx,ry)
             cells[x,y]="·" if fraction==1 else "."
     return cells
+
+
+# Barometric altitude (feet), not height above the selected airport.
+ALTITUDE_LEGEND = (
+    ("alt_ground", "Ground"),
+    ("alt_low", "<10,000 ft"),
+    ("alt_mid", "10,000-19,999 ft"),
+    ("alt_high", "20,000-29,999 ft"),
+    ("alt_cruise", "30,000+ ft"),
+    ("alt_unknown", "Unknown"),
+)
+
+
+def altitude_color(aircraft):
+    for key in ("alt_baro", "altitude"):
+        raw=aircraft.get(key)
+        if isinstance(raw,str) and raw.strip().lower()=="ground":
+            return "alt_ground"
+        value=number(raw)
+        if value is None or isinstance(raw,bool):
+            continue
+        if value<10000: return "alt_low"
+        if value<20000: return "alt_mid"
+        if value<30000: return "alt_high"
+        return "alt_cruise"
+    return "alt_unknown"
+
+
+def callsign(aircraft):
+    for key in ("flight","hex"):
+        raw=aircraft.get(key)
+        if raw is not None:
+            label="".join(c for c in str(raw).strip() if c.isascii() and c.isalnum())
+            if label: return label[:8].upper()
+    return "?"
+
+
+def label_positions(points, reserved, bounds):
+    """Place labels one row above symbols, prioritizing input order.
+
+    Bounds are inclusive (left, top, right, bottom). Never cover another
+    aircraft symbol, compass mark, or previously placed label.
+    """
+    left,top,right,bottom=bounds
+    occupied=set(reserved)
+    placed=[]
+    for x,y,label,color in points:
+        row=y-1
+        if not top<=row<=bottom or len(label)>right-left+1: continue
+        start=max(left,min(right-len(label)+1,x-len(label)//2))
+        cells={(col,row) for col in range(start,start+len(label))}
+        if cells & occupied: continue
+        occupied.update(cells)
+        placed.append((start,row,label,color))
+    return placed
