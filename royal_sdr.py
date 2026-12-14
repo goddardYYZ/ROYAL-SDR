@@ -956,21 +956,19 @@ class App:
         h,w=self.s.getmaxyx()
         self.put(7,3,f'{self.radar_label} | Radius {self.radar_range} km | {len(rows)} positioned aircraft','gold',True)
         # Approximate 2:1 terminal cell aspect ratio. Reserve three rows for details.
-        ry=max(2,(h-16)//2); rx=min((w-10)//2,2*ry)
+        ry=max(2,min((h-17)//2,(w-10)//4)); rx=2*ry
         cx=w//2; cy=9+ry
         cells=adsb_radar.ring_cells(rx,ry)
         for (x,y),mark in cells.items(): self.put(cy+y,cx+x,mark,'muted')
         self.put(cy-ry,cx,'N','gold'); self.put(cy+ry,cx,'S','gold')
         self.put(cy,cx-rx,'W','gold'); self.put(cy,cx+rx,'E','gold')
         self.put(cy,cx,'+','gold',True)
-        occupied={(0,0)}
         # Plot farthest first so nearby and selected aircraft remain visible.
         for a in reversed(rows):
             if selected and a['hex']==selected['hex']: continue
             x,y=adsb_radar.plot_cell(a['distance'],a['bearing'],self.radar_range,rx,ry)
             if (x,y)==(0,0): continue
             self.put(cy+y,cx+x,adsb_radar.heading_symbol(a.get('track')),'white')
-            occupied.add((x,y))
         if selected:
             a=selected
             x,y=adsb_radar.plot_cell(a['distance'],a['bearing'],self.radar_range,rx,ry)
