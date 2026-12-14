@@ -10,6 +10,7 @@ import os
 import queue
 import airband
 import fm_stereo
+import fm_iq
 from pathlib import Path
 import shutil
 import signal
@@ -22,7 +23,7 @@ import time
 
 VERSION = '1.1-dev'
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'royal-sdr-testing' / 'settings.json'
-DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50)
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
@@ -62,6 +63,8 @@ def load_config():
         d['fm_stereo'] = d['fm_stereo'] if isinstance(d['fm_stereo'],bool) else True
         d['fm_deemphasis'] = 50 if d['fm_deemphasis']==50 else 75
         d['fm_blend'] = d['fm_blend'] if d['fm_blend'] in (25,50,75,100) else 50
+        d['fm_width'] = d['fm_width'] if d['fm_width'] in fm_iq.WIDTHS else 200
+        for k in ('fm_iq','fm_adaptive'): d[k] = d[k] if isinstance(d[k],bool) else True
         for k in ('fm','am'): d[k] = frequency(d[k],'Hz')
         d['favorites'] = [x for x in d['favorites'] if isinstance(x,dict) and x.get('mode') in ('FM','AM','NFM') and isinstance(x.get('hz'),int) and 100_000 <= x['hz'] <= 1_766_000_000 and isinstance(x.get('name'),str)]
         return d
@@ -118,6 +121,7 @@ class Backend:
         self.adsdir = self.dir/'adsb'; self.adsdir.mkdir()
         self.audio_error = ''
         self.fm_path=False; self.fm_note=''; self.rds={}; self.rds_note=''; self.fm_threads=[]; self.rds_job=None
+        self.iq_active=False; self.metrics={}; self.metricsfile=self.dir/'fm-metrics.json'; self.metrics_read=0
 
     def common(self):
         args = ['-d',str(self.config['device']),'-p',str(self.config['ppm'])]
@@ -144,6 +148,9 @@ class Backend:
         if self.thread: self.thread.join(timeout=1)
         for thread in self.fm_threads: thread.join(timeout=1)
         self.fm_threads=[]; self.rds_job=None; self.fm_path=False; self.rds={}; self.rds_note=''; self.fm_note=''
+        self.iq_active=False; self.metrics={}; self.metrics_read=0
+        try: self.metricsfile.unlink()
+        except FileNotFoundError: pass
         for p in self.jobs:
             for stream in (p.stdin,p.stdout):
                 if stream and not stream.closed:
@@ -169,7 +176,7 @@ class Backend:
         self.begin('radio')
         if self.demo:
             if mode=='FM':
-                self.fm_path=True; self.rds={'pi':'DEMO','ps':'ROYAL FM','radiotext':'Simulated broadcast text','title':'Demo track','artist':'Demo artist','prog_type':'Music','seen':time.monotonic()}
+                self.fm_path=True; self.iq_active=self.config['fm_iq']; self.rds={'pi':'DEMO','ps':'ROYAL FM','radiotext':'Simulated broadcast text','title':'Demo track','artist':'Demo artist','prog_type':'Music','seen':time.monotonic()}
             return
         if mode=='FM' and 88_000_000<=hz<=108_000_000:
             if fm_stereo.tool('royal-fm-demux'):
@@ -201,7 +208,7 @@ class Backend:
                 if not data: continue
                 pcm = array.array('h'); pcm.frombytes(data)
                 if channels==2 and sys.byteorder!='little': pcm.byteswap()
-                if channels==2: fm_stereo.pcm_blend(pcm,self.config['fm_blend'] if self.config['fm_stereo'] else 0)
+                if channels==2: fm_stereo.pcm_blend(pcm,self.blend())
                 rms = math.sqrt(sum(x*x for x in pcm)/len(pcm))
                 self.level = min(1,rms/12000)
                 volume = 0 if self.muted else self.volume/100
@@ -218,15 +225,45 @@ class Backend:
             try: out.stdin.close()
             except OSError: pass
 
+    def blend(self):
+        if not self.config['fm_stereo']: return 0
+        limit=self.config['fm_blend']
+        if self.config['fm_adaptive'] and self.iq_active:
+            return min(limit,fm_iq.adaptive_blend(self.metrics.get('pilot')))
+        return limit
+
+    def update_metrics(self):
+        if not self.iq_active: return
+        if self.demo:
+            self.metrics=dict(rms=-18.0,clip=0.0,span=108,pilot=22.0,rds=4.0,floor=-100.0,seen=time.monotonic(),spectrum=[-93+20*math.exp(-i/12)+25*math.exp(-((i-19)/1.1)**2)+13*math.exp(-((i-57)/2)**2) for i in range(80)])
+            return
+        now=time.monotonic()
+        if now-self.metrics_read<.25: return
+        self.metrics_read=now
+        try:
+            data=json.loads(self.metricsfile.read_text())
+            self.metrics=data if now-data['seen']<2 else {}
+        except (OSError,ValueError,KeyError): self.metrics={}
+
     def stereo_audio(self,hz):
         cmd=player(fm_stereo.AUDIO_RATE,2)
-        if not shutil.which('rtl_fm') or not cmd:
-            self.fail('Install rtl-sdr and an audio player.'); return
+        if not cmd:
+            self.fail('Install an audio player.'); return
+        self.iq_active=self.config['fm_iq'] and fm_iq.available() and bool(shutil.which('rtl_sdr'))
+        if not self.iq_active and not shutil.which('rtl_fm'):
+            self.fail('Install rtl-sdr.'); return
+        if self.config['fm_iq'] and not self.iq_active:
+            self.fm_note='IQ DSP unavailable; using rtl_fm. Install NumPy/SciPy.'
         self.fm_path=True
         self.stop_event=threading.Event()
         stop=self.stop_event
         try:
-            rx=self.spawn(['rtl_fm','-M','fm','-l','0','-A','std','-s',str(fm_stereo.MPX_RATE),'-F','9','-f',str(hz)]+self.common()+['-'],stdout=subprocess.PIPE,bufsize=0)
+            if self.iq_active:
+                source=self.spawn(['rtl_sdr','-s',str(fm_iq.IQ_RATE),'-f',str(hz+fm_iq.OFFSET)]+self.common()+['-'],stdout=subprocess.PIPE,bufsize=0)
+                rx=self.spawn([sys.executable,str(Path(__file__).with_name('fm_iq.py')),'--width',str(self.config['fm_width']),'--metrics',str(self.metricsfile)],stdin=source.stdout,stdout=subprocess.PIPE,bufsize=0)
+                source.stdout.close()
+            else:
+                rx=self.spawn(['rtl_fm','-M','fm','-l','0','-A','std','-s',str(fm_stereo.MPX_RATE),'-F','9','-f',str(hz)]+self.common()+['-'],stdout=subprocess.PIPE,bufsize=0)
             demux=self.spawn([fm_stereo.tool('royal-fm-demux'),'-r',str(fm_stereo.MPX_RATE),'-R',str(fm_stereo.AUDIO_RATE),'-d',str(self.config['fm_deemphasis'])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0)
             out=self.spawn(cmd,stdin=subprocess.PIPE,bufsize=0)
             decoder=fm_stereo.tool('redsea')
@@ -355,6 +392,7 @@ class App:
         self.from_airband=False; self.air_rows=[]; self.air_sel=0; self.air_location=None
         self.air_radius=100; self.air_status='G: auto location, W: Wi-Fi, L: manual'; self.air_label=''; self.air_source=''; self.air_busy=False; self.air_queue=queue.Queue()
         self.air_wifi_allowed=False; self.air_position_source=''
+        self.fm_analyzer=False; self.gain_trial=None
         self.colors={}; self.setup()
 
     def setup(self):
@@ -457,12 +495,15 @@ class App:
         if self.from_airband and (mode!='AM' or not airband.LOW<=hz<airband.HIGH):
             self.flash('Airband uses AM from 118 to below 137 MHz.'); return
         self.page='radio'; self.radio_mode=mode; self.hz=hz; self.next_tune=0
+        if mode!='FM': self.fm_analyzer=False
         if (mode=='FM' and 88_000_000<=hz<=108_000_000) or (mode=='AM' and 530_000<=hz<=1_700_000):
             self.cfg[mode.lower()]=hz; self.save()
         self.b.audio(mode,hz)
         if hz<24_000_000 and self.cfg['hf']=='native': self.flash('HF requires compatible hardware; see Settings.')
 
     def radio(self):
+        if self.radio_mode=='FM' and self.fm_analyzer:
+            self.fm_spectrum(); return
         name={'FM':'FM BROADCAST','AM':'AM RADIO','NFM':'NARROWBAND FM'}[self.radio_mode]
         if self.from_airband: name='VHF AIRBAND / AM'
         fm_mode=('STEREO OUTPUT' if self.cfg['fm_stereo'] else 'MONO OUTPUT') if self.b.fm_path else 'LEGACY MONO'
@@ -489,14 +530,89 @@ class App:
             bler=data.get('bler'); groups=data.get('groups',0)
             quality=f'RDS groups: {groups}   BLER: '+(f'{bler:g}%' if bler is not None else '--')
             self.put(17,4,quality+'   Gain: '+str(self.cfg['gain']),'gold')
-            self.put(18,4,f'T mono/stereo  B blend {self.cfg["fm_blend"]}%  G gain  D {self.cfg["fm_deemphasis"]}us','muted')
+            self.put(18,4,f'T mono/stereo  B blend {self.b.blend()}%  G gain  P analyzer  D {self.cfg["fm_deemphasis"]}us','muted')
+            self.put(19,4,'IQ DSP' if self.b.iq_active else 'rtl_fm fallback','muted')
         self.put(14,4,'Tuning: ← / →   Fine: [ / ]   F: enter frequency','white')
         self.put(15,4,'+ / - volume   M mute   S save station   L favorites','white')
         self.put(16,4,'Space stop/start   R retry   E logs   Esc '+('airband' if self.from_airband else 'scanner' if self.from_scan else 'home'),'muted')
         if self.radio_mode=='AM' and self.hz<24_000_000: self.put(18,4,'HF mode: '+self.cfg['hf']+'  (change in Settings)','muted')
         self.hint('← → Tune   F Direct tune   + - Volume   Esc Back   Q Quit')
 
+    def fm_spectrum(self):
+        self.header('FM MULTIPLEX ANALYZER',fmt(self.hz)+' | '+('IQ DSP' if self.b.iq_active else 'rtl_fm fallback'))
+        m=self.b.metrics
+        h,w=self.s.getmaxyx()
+        if m:
+            self.put(7,3,f'ADC RMS {m["rms"]:.1f} dBFS | span {m["span"]}/255 | rail hits {m["clip"]:.3f}%','gold')
+            self.put(8,3,f'Pilot contrast {m["pilot"]:.1f} dB | RDS band contrast {m["rds"]:.1f} dB','white')
+            bins=m['spectrum']; n=min(80,w-8); low=max(-160,max(bins)-65); high=max(low+1,max(bins))
+            for x in range(n):
+                i=x*80//n; j=max(i+1,(x+1)*80//n); value=max(bins[i:j])
+                height=max(0,min(6,round((value-low)/(high-low)*6)))
+                for y in range(height): self.put(15-y,4+x,'█','green' if i<=19<j or i<=57<j else 'gold')
+            for f,label in [(0,'0'),(19,'19k'),(38,'38k'),(57,'57k'),(79,'80k')]:
+                self.put(16,min(w-5,4+f*n//80),label,'muted')
+        else: self.put(8,3,'Waiting for IQ measurements...' if self.b.iq_active else 'IQ DSP unavailable or stopped. X selects receiver.','muted')
+        self.put(17,3,f'RF width {self.cfg["fm_width"]} kHz | Blend {self.b.blend()}% | '+('adaptive' if self.cfg['fm_adaptive'] else 'manual'),'gold')
+        trial=self.gain_trial
+        self.put(18,3,('Optimizing gain: '+str(self.cfg['gain'])+' | C cancel') if trial else 'W bandwidth  A adaptive  O optimize gain  X receiver','white')
+        self.put(19,3,'Relative diagnostics only; not calibrated RF SNR or pilot lock.','muted')
+        self.hint('P radio   G gain   B blend   T mono   Esc back   Q quit')
+
+    def start_gain_trial(self):
+        if not self.b.iq_active or not self.b.mode:
+            self.flash('Start IQ FM reception first.'); return
+        self.next_tune=0
+        self.gain_trial=dict(old=self.cfg['gain'],choices=['auto','20','30','40','49.6'],index=0,results=[],samples=[],seen=0,deadline=0,muted=self.b.muted)
+        self.fm_analyzer=True; self.b.muted=True
+        self.next_gain_trial()
+
+    def next_gain_trial(self):
+        t=self.gain_trial
+        self.cfg['gain']=t['choices'][t['index']]
+        self.b.audio('FM',self.hz)
+        t['samples']=[]; t['seen']=0; t['deadline']=time.monotonic()+3.5
+
+    def finish_gain_trial(self,cancel=False):
+        t=self.gain_trial
+        if not t: return
+        self.gain_trial=None
+        self.cfg['gain']=t['old'] if cancel or not t['results'] else max(t['results'],key=lambda x:x[0])[1]
+        self.b.muted=t['muted']; self.b.audio('FM',self.hz)
+        if not cancel and t['results']: self.save()
+        self.flash('Gain restored.' if cancel or not t['results'] else 'Optimized gain: '+str(self.cfg['gain']))
+
+    def gain_update(self):
+        t=self.gain_trial
+        if not t: return
+        m=self.b.metrics
+        if m and m.get('seen',0)!=t['seen']:
+            t['seen']=m.get('seen',0); t['samples'].append(fm_iq.gain_score(m))
+        if time.monotonic()<t['deadline']: return
+        if t['samples']: t['results'].append((statistics.median(t['samples']),self.cfg['gain']))
+        t['index']+=1
+        if t['index']>=len(t['choices']): self.finish_gain_trial()
+        else: self.next_gain_trial()
+
     def radio_key(self,k):
+        if self.radio_mode=='FM':
+            if self.gain_trial:
+                if k=='c': self.finish_gain_trial(True)
+                return
+            if k=='p': self.fm_analyzer=not self.fm_analyzer; return
+            if k=='o': self.start_gain_trial(); return
+            if k=='a':
+                self.cfg['fm_adaptive']=not self.cfg['fm_adaptive']; self.save(); return
+            if k=='w':
+                widths=fm_iq.WIDTHS
+                self.cfg['fm_width']=widths[(widths.index(self.cfg['fm_width'])+1)%len(widths)]
+                self.save()
+                if self.b.mode: self.tune('FM',self.hz)
+                return
+            if k=='x':
+                self.cfg['fm_iq']=not self.cfg['fm_iq']; self.save()
+                if self.b.mode: self.tune('FM',self.hz)
+                return
         if k in (curses.KEY_LEFT,curses.KEY_RIGHT,'[',']'):
             if self.radio_mode=='FM': step=200_000 if k in (curses.KEY_LEFT,curses.KEY_RIGHT) else 50_000
             elif self.radio_mode=='AM': step=(10_000 if self.hz<2_000_000 else 25_000) if k in (curses.KEY_LEFT,curses.KEY_RIGHT) else 1_000
@@ -839,7 +955,11 @@ class App:
         if isinstance(k,str): k=k.lower()
         if k=='q' or k=='\x03': self.running=False; return
         if k==curses.KEY_RESIZE: return
+        if self.gain_trial:
+            if k in ('c','\x1b'): self.finish_gain_trial(True)
+            return
         if k=='\x1b':
+            if self.page=='radio' and self.fm_analyzer: self.fm_analyzer=False; return
             if self.page=='home': self.running=False
             elif self.page=='favorites': self.page='radio'
             elif self.page=='bands': self.page='scan'
@@ -884,6 +1004,7 @@ class App:
         try:
             while self.running:
                 self.b.check()
+                self.b.update_metrics(); self.gain_update()
                 self.air_update()
                 if self.next_tune and time.monotonic()>=self.next_tune: self.tune(self.radio_mode,self.hz)
                 if self.b.mode=='scan': self.scan_update()
