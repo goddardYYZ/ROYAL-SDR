@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.1-dev (testing)
+## 1.12.26.1 - 2026-12-13
+
+- Promote the testing feature set to main. Make the interactive installer the primary installation method, with full dependency setup on both channels.
+- Preserve separate stable/testing settings and caches; retain existing stable settings when updating.
+- Pin CI to Ubuntu 22.04 for the Python 3.8 test matrix.
 
 - Add altitude-colored ADS-B radar symbols, collision-aware callsign labels, and a toggleable legend with saved display preferences.
 
@@ -14,7 +18,7 @@
 - Add adjustable stereo separation, FM-screen tuner gain, partial RDS text, group count and BLER diagnostics.
 
 - Add 48 kHz stereo FM, RDS/RBDS station and RadioText display, optional RT+ artist/title, mono toggle and 75/50 microsecond de-emphasis.
-- Offer optional upstream FM decoder builds in the testing installer; legacy mono remains available without stereodemux.
+- Offer optional upstream FM decoder builds in the installer; legacy mono remains available without stereodemux.
 
 - Detect existing managed installations and launch normal or demo mode directly from the installer without updating.
 
