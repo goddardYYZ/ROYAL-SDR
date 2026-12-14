@@ -154,7 +154,10 @@ def parse_airports(airport_csv):
             icao = (row.get("icao_code") or row.get("gps_code") or ident).strip().upper()
             iata = (row.get("iata_code") or "").strip().upper()
             airports[ident] = dict(lat=lat, lon=lon, name=row["name"], code=icao,
-                                   iata=iata, ident=ident)
+                                   iata=iata, ident=ident, type=row.get('type',''),
+                                   country=(row.get('iso_country') or '').strip().upper(),
+                                   region=(row.get('iso_region') or '').strip().upper(),
+                                   city=(row.get('municipality') or '').strip())
         except (ValueError, TypeError, KeyError, AttributeError):
             continue
     return airports
@@ -215,32 +218,90 @@ def download_csv(name):
     return data.decode("utf-8-sig")
 
 
-def load_directory(refresh=False, path=CACHE, include_airports=False):
+def geographic_labels(country_csv, region_csv):
+    def names(data):
+        return {r["code"]: r["name"] for r in csv_rows(data) if r.get("code") and r.get("name")}
+    return {"countries": names(country_csv), "regions": names(region_csv)}
+
+
+def geography_options(airports, labels, path=()):
+    """Return (key, label) choices for country, region, municipality, airport."""
+    if len(path)>3:
+        raise ValueError("Invalid geography level")
+    fields=("country","region","city")
+    candidates=[a for a in airports.values() if all(a.get(field,"")==value for field,value in zip(fields,path))]
+    if len(path)==3:
+        order={"large_airport":0,"medium_airport":1,"small_airport":2}
+        candidates.sort(key=lambda a:(order.get(a.get("type"),3),a["name"].casefold(),a["ident"]))
+        return [(a["ident"], f'{a["code"]}'+(f' / {a["iata"]}' if a.get("iata") else '')+' - '+a["name"]) for a in candidates]
+    field=fields[len(path)]
+    counts={}
+    for a in candidates:
+        key=a.get(field,"")
+        counts[key]=counts.get(key,0)+1
+    lookup=labels.get(("countries","regions","cities")[len(path)],{})
+    result=[]
+    for key,count in counts.items():
+        name=lookup.get(key,key) or "Not listed"
+        code=f" [{key}]" if key and key!=name else ""
+        result.append((key,f"{name}{code} ({count})"))
+    return sorted(result,key=lambda x:(not bool(x[0]),x[1].casefold()))
+
+
+def filter_options(options, query):
+    return [(key,label) for key,label in options if query.strip().casefold() in (label+" "+key).casefold()]
+
+
+def demo_airports():
+    # Real-world-style codes for exercising navigation; coordinates and RF data simulated.
+    airports={
+        "CYYZ":dict(ident="CYYZ",code="CYYZ",iata="YYZ",name="Demo Pearson",type="large_airport",country="CA",region="CA-ON",city="Toronto",lat=43.68,lon=-79.63),
+        "CYTZ":dict(ident="CYTZ",code="CYTZ",iata="YTZ",name="Demo Island",type="medium_airport",country="CA",region="CA-ON",city="Toronto",lat=43.63,lon=-79.40),
+        "CYVR":dict(ident="CYVR",code="CYVR",iata="YVR",name="Demo Vancouver",type="large_airport",country="CA",region="CA-BC",city="Vancouver",lat=49.19,lon=-123.18),
+        "KJFK":dict(ident="KJFK",code="KJFK",iata="JFK",name="Demo JFK",type="large_airport",country="US",region="US-NY",city="New York",lat=40.64,lon=-73.78),
+    }
+    return airports,{"countries":{"CA":"Canada","US":"United States"},"regions":{"CA-ON":"Ontario","CA-BC":"British Columbia","US-NY":"New York"}}
+
+
+def load_directory(refresh=False, path=CACHE, include_airports=False, include_geography=False):
     """Cache the complete worldwide directory; never send coordinates upstream."""
+    include_airports = include_airports or include_geography
+    saved = {}
     if not refresh:
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
-            if saved["version"] in (1, 2) and saved["channels"]:
+            if saved["version"] in (1, 2, 3) and saved["channels"]:
                 if not include_airports:
                     return saved["channels"], saved["updated"]
-                if saved["version"] == 2 and isinstance(saved.get("airports"), dict) and saved["airports"]:
-                    return saved["channels"], saved["updated"], saved["airports"]
+                if saved["version"] in (2,3) and isinstance(saved.get("airports"),dict) and saved["airports"]:
+                    if not include_geography:
+                        return saved["channels"], saved["updated"], saved["airports"]
+                    if saved["version"]==3 and saved.get("geography"):
+                        return saved["channels"], saved["updated"], saved["airports"], saved["geography"]
         except (OSError, ValueError, KeyError, TypeError):
-            pass
-    airport_csv = download_csv("airports.csv")
-    airports = parse_airports(airport_csv)
-    channels = parse_directory(airport_csv, download_csv("airport-frequencies.csv"), airports=airports)
-    updated = time.time()
+            saved = {}
+    # Upgrade old caches only when geographic browsing is requested; preserve
+    # the existing cache if downloads fail. Reuse v3 airport rows for label-only upgrade.
+    if not refresh and isinstance(saved,dict) and saved.get("version")==3 and saved.get("airports") and saved.get("channels"):
+        airports,channels,updated=saved["airports"],saved["channels"],saved["updated"]
+    else:
+        airport_csv = download_csv("airports.csv")
+        airports = parse_airports(airport_csv)
+        channels = parse_directory(airport_csv, download_csv("airport-frequencies.csv"), airports=airports)
+        updated = time.time()
+    geography = geographic_labels(download_csv("countries.csv"), download_csv("regions.csv")) if include_geography else {}
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_name = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
             temp_name = out.name
-            json.dump(dict(version=2, updated=updated, channels=channels, airports=airports), out, ensure_ascii=False)
+            json.dump(dict(version=3, updated=updated, channels=channels, airports=airports, geography=geography), out, ensure_ascii=False)
         os.replace(temp_name, path)
     finally:
         if temp_name and os.path.exists(temp_name):
             os.unlink(temp_name)
+    if include_geography:
+        return channels, updated, airports, geography
     return (channels, updated, airports) if include_airports else (channels, updated)
 
 
