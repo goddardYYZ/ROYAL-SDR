@@ -2,6 +2,9 @@
 
 ## 1.1-dev (testing)
 
+- Add optional offset-tuned IQ FM receiver with adjustable channel filtering and streaming multiplex demodulation.
+- Add live MPX spectrum, ADC level/span/rail hits, pilot and RDS-band contrast, gain optimization and adaptive stereo blend; retain rtl_fm fallback.
+
 - Add adjustable stereo separation, FM-screen tuner gain, partial RDS text, group count and BLER diagnostics.
 
 - Add 48 kHz stereo FM, RDS/RBDS station and RadioText display, optional RT+ artist/title, mono toggle and 75/50 microsecond de-emphasis.
