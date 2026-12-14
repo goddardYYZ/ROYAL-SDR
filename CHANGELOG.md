@@ -2,6 +2,8 @@
 
 ## 1.1-dev (testing)
 
+- Add airport IATA/ICAO search and searchable country, region, municipality and airport browser with offline cache upgrade.
+
 - Add optional offset-tuned IQ FM receiver with adjustable channel filtering and streaming multiplex demodulation.
 - Add live MPX spectrum, ADC level/span/rail hits, pilot and RDS-band contrast, gain optimization and adaptive stereo blend; retain rtl_fm fallback.
 
