@@ -22,15 +22,15 @@ import tempfile
 import threading
 import time
 
-VERSION = '1.1-dev'
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'royal-sdr-testing' / 'settings.json'
+from release_info import VERSION, namespace
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / namespace() / 'settings.json'
 DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
           ('VHF amateur',144_000_000,148_000_000,12_500,'NFM'),
           ('UHF amateur',430_000_000,450_000_000,25_000,'NFM') ]
-MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test'),('Airband','GPS-based airport voice frequencies')]
+MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table and radar'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test'),('Airband','Airport lookup and nearby voice frequencies')]
 
 
 def frequency(value, unit='MHz'):
