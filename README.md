@@ -10,7 +10,7 @@
 | --- | --- |
 | FM | Stereo broadcast audio, RDS/RBDS station and song text, favorites and audio controls |
 | AM | Broadcast AM on compatible hardware and VHF airband |
-| ADS-B | Local 1090 MHz aircraft tracking |
+| ADS-B | Local 1090 MHz aircraft tracking and airport-centered radar |
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
 | Airband (testing) | Nearby civil airport voice channels, GPSD, Wi-Fi or manual location |
 
@@ -55,7 +55,7 @@ Optional: install a separate testing command (no root):
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/royal-sdr-testing
-install -m 644 royal_sdr.py airband.py fm_stereo.py fm_iq.py ~/.local/share/royal-sdr-testing/
+install -m 644 royal_sdr.py airband.py fm_stereo.py fm_iq.py adsb_radar.py ~/.local/share/royal-sdr-testing/
 cat > ~/.local/bin/royal-sdr-testing <<'EOF'
 #!/bin/sh
 exec python3 "$HOME/.local/share/royal-sdr-testing/royal_sdr.py" "$@"
@@ -133,6 +133,26 @@ This branch is experimental and keeps separate settings and a separate optional 
 
 Live local 1090 MHz Mode S / ADS-B table. ICAO, callsign, altitude, ground speed, track, position, message age and counts when reported. Missing data display as dashes. Up/Down scrolls; R restarts. A suitable 1090 MHz antenna and unobstructed placement improve reception. No online flight data are used. The decoder runs locally without enabling network ports.
 
+#### ADS-B radar (experimental)
+
+Open menu **3**. The existing aircraft table is still the default. Press **M** to toggle the north-up radar. Press **A** and enter YYZ or CYYZ (or any indexed IATA/ICAO code) to center the radar on that airport. Press **C** to use the same country > region > municipality > airport browser as Airband. Selecting an airport opens the radar without restarting the decoder or altering Airband's search location. The airport directory is cached and the first lookup may require internet.
+
+| Key | Action |
+| --- | --- |
+| M | Toggle radar/table |
+| A | Center on airport by code |
+| C | Browse for a center airport |
+| + / - | Zoom in/out: 10, 25, 50, 100 or 200 km radius |
+| Up/Down | Select aircraft on radar; scroll in table |
+| Z | Reset range to 50 km |
+| R | Restart receiver |
+| E | View receiver logs |
+| Esc | Radar to table, then home |
+
+The outer and inner range rings represent the full and half radius. The center is marked +, arrows show reported ground track (not nose heading), and o indicates unknown track. The selected aircraft is highlighted with its callsign/ICAO, distance, bearing, altitude, speed and position age below the map. Positions older than 60 seconds, invalid coordinates, or positions outside the range are omitted from radar; aircraft without coordinates remain available in the table. Closely spaced aircraft can overlap on the terminal grid; use the arrow keys to inspect each aircraft. The terminal cell aspect ratio is approximate; a taller terminal gives a larger plot.
+
+Selecting a distant airport does not extend physical reception range or fetch online aircraft. Only locally decoded positions are plotted. This is a receive-only, approximate situational display, not a navigation or air traffic control system. Demo mode starts with a simulated YYZ center and synthetic Toronto-area aircraft. No additional packages or map tiles are required.
+
 ### Spectrum scanner
 
 B chooses FM broadcast, airband, weather, VHF amateur or UHF amateur. C enters custom start/end frequencies in MHz and requested bin width in kHz, then chooses FM, AM or NFM listening. Space pauses/resumes sweeps. +/- adjusts peak threshold above median sweep power. Up/Down selects a detected peak; Enter tunes to it; Esc returns to the paused scanner. R clears and restarts a scan. The graph shows relative spectral power, not calibrated dBm. Requested bin widths can differ from actual FFT widths. Strong signals may produce multiple peaks; noise, tuner artifacts and interference can appear as peaks, and short transmissions can be missed. A scan takes at least a few seconds and broader ranges can take longer. This is a sweep scanner, not a trunking or digital-voice decoder.
@@ -146,7 +166,7 @@ Device index (default 0), gain, oscillator PPM correction, HF reception mode. Ga
 - RTL-SDR Blog V4: use V4-compatible drivers and Native HF mode. Some current Blog drivers also auto-switch V3 receivers to direct sampling in Native mode.
 - RTL-SDR Blog V3: if auto HF does not work, choose Direct for Q-branch audio with a version of `rtl_fm` supporting `-E direct2`. Explicit Q-branch HF scans are not supported by the stock `rtl_power` backend in this app; use Native with a compatible automatic HF driver for sweeps.
 - Many conventional RTL-SDR dongles cannot tune medium-wave AM broadcast without an external upconverter or suitable direct sampling hardware. External upconverter offsets are not automatically handled in v1.0. AM mode can still tune VHF airband on those sticks. Use a suitable HF antenna for broadcast AM.
-- No bias tee is enabled by the app. No transmission, digital voice decoding, recording, or aircraft map in this version.
+- No bias tee is enabled by the app. No transmission, digital voice decoding, or recording in this version.
 
 ## Troubleshooting
 
