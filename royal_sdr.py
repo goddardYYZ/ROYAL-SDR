@@ -24,7 +24,7 @@ import time
 
 VERSION = '1.1-dev'
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'royal-sdr-testing' / 'settings.json'
-DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True)
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
@@ -65,6 +65,8 @@ def load_config():
         d['fm_deemphasis'] = 50 if d['fm_deemphasis']==50 else 75
         d['fm_blend'] = d['fm_blend'] if d['fm_blend'] in (25,50,75,100) else 50
         d['fm_width'] = d['fm_width'] if d['fm_width'] in fm_iq.WIDTHS else 200
+        for k in ('radar_callsigns','radar_legend'):
+            d[k] = d[k] if isinstance(d[k],bool) else DEFAULTS[k]
         for k in ('fm_iq','fm_adaptive'): d[k] = d[k] if isinstance(d[k],bool) else True
         for k in ('fm','am'): d[k] = frequency(d[k],'Hz')
         d['favorites'] = [x for x in d['favorites'] if isinstance(x,dict) and x.get('mode') in ('FM','AM','NFM') and isinstance(x.get('hz'),int) and 100_000 <= x['hz'] <= 1_766_000_000 and isinstance(x.get('name'),str)]
@@ -410,12 +412,25 @@ class App:
             for i,(name,fg) in enumerate(palette,1):
                 curses.init_pair(i,fg,curses.COLOR_BLACK); self.colors[name]=curses.color_pair(i)
             curses.init_pair(6,curses.COLOR_BLACK,220 if curses.COLORS>=256 else curses.COLOR_YELLOW); self.colors['select']=curses.color_pair(6)
+            # Dedicated radar colors; fall back to the basic terminal palette.
+            altitude_palette=[
+                ('alt_ground', 245, curses.COLOR_WHITE),
+                ('alt_low', 82, curses.COLOR_GREEN),
+                ('alt_mid', 51, curses.COLOR_CYAN),
+                ('alt_high', 75, curses.COLOR_BLUE),
+                ('alt_cruise', 213, curses.COLOR_MAGENTA),
+                ('alt_unknown', 255, curses.COLOR_YELLOW),
+            ]
+            for i,(name,fg,fallback) in enumerate(altitude_palette,7):
+                if i<curses.COLOR_PAIRS:
+                    curses.init_pair(i,fg if curses.COLORS>=256 else fallback,curses.COLOR_BLACK)
+                    self.colors[name]=curses.color_pair(i)
             self.s.bkgd(' ',self.colors['white'])
 
-    def put(self,y,x,text,color='white',bold=False):
+    def put(self,y,x,text,color='white',bold=False,reverse=False):
         h,w=self.s.getmaxyx()
         if y<0 or y>=h or x<0 or x>=w-1: return
-        a=self.colors.get(color,0)|(curses.A_BOLD if bold else 0)
+        a=self.colors.get(color,0)|(curses.A_BOLD if bold else 0)|(curses.A_REVERSE if reverse else 0)
         try: self.s.addnstr(y,x,str(text),max(0,w-x-1),a)
         except curses.error: pass
 
@@ -955,32 +970,63 @@ class App:
         self.radar_selected=selected['hex'] if selected else None
         h,w=self.s.getmaxyx()
         self.put(7,3,f'{self.radar_label} | Radius {self.radar_range} km | {len(rows)} positioned aircraft','gold',True)
-        # Approximate 2:1 terminal cell aspect ratio. Reserve three rows for details.
-        ry=max(2,min((h-17)//2,(w-10)//4)); rx=2*ry
-        cx=w//2; cy=9+ry
+        # The legend occupies a sidebar, preserving map height on small terminals.
+        legend=self.cfg['radar_legend']
+        labels=self.cfg['radar_callsigns']
+        map_right=w-27 if legend else w-4
+        map_left=3; map_top=9; map_bottom=h-8
+        ry=max(2,min((map_bottom-map_top)//2,(map_right-map_left)//4)); rx=2*ry
+        cx=(map_left+map_right)//2; cy=(map_top+map_bottom)//2
         cells=adsb_radar.ring_cells(rx,ry)
         for (x,y),mark in cells.items(): self.put(cy+y,cx+x,mark,'muted')
-        self.put(cy-ry,cx,'N','gold'); self.put(cy+ry,cx,'S','gold')
-        self.put(cy,cx-rx,'W','gold'); self.put(cy,cx+rx,'E','gold')
-        self.put(cy,cx,'+','gold',True)
-        # Plot farthest first so nearby and selected aircraft remain visible.
+        compass=[(cx,cy-ry,'N'),(cx,cy+ry,'S'),(cx-rx,cy,'W'),(cx+rx,cy,'E'),(cx,cy,'+')]
+        for x,y,mark in compass: self.put(y,x,mark,'gold',True)
+        # Closest wins when symbols overlap; selected aircraft always wins.
+        markers={}
         for a in reversed(rows):
-            if selected and a['hex']==selected['hex']: continue
             x,y=adsb_radar.plot_cell(a['distance'],a['bearing'],self.radar_range,rx,ry)
             if (x,y)==(0,0): continue
-            self.put(cy+y,cx+x,adsb_radar.heading_symbol(a.get('track')),'white')
+            markers[cx+x,cy+y]=a
+        if selected:
+            x,y=adsb_radar.plot_cell(selected['distance'],selected['bearing'],self.radar_range,rx,ry)
+            markers[cx+x,cy+y]=selected
+        priority=sorted(markers.items(),key=lambda item:(item[1]['hex']!=self.radar_selected,item[1]['distance']))
+        label_points=[]
+        for (x,y),a in priority:
+            color=adsb_radar.altitude_color(a)
+            self.put(y,x,adsb_radar.heading_symbol(a.get('track')),color,True,a['hex']==self.radar_selected)
+            label_points.append((x,y,adsb_radar.callsign(a),color))
+        shown=0
+        if labels:
+            reserved=set(markers)|{(x,y) for x,y,_ in compass}
+            placed=adsb_radar.label_positions(label_points,reserved,(map_left,8,map_right,map_bottom))
+            for x,y,label,color in placed: self.put(y,x,label,color)
+            shown=len(placed)
+        if legend:
+            lx=w-24
+            for y in range(8,h-5): self.put(y,lx-2,'│','muted')
+            self.put(8,lx,'ALTITUDE (ft)','gold',True)
+            for i,(color,label) in enumerate(adsb_radar.ALTITUDE_LEGEND,9):
+                self.put(i,lx,'■ '+label,color,True)
+            self.put(15,lx,'↑ Ground track','white')
+            self.put(16,lx,'o Unknown track','white')
+            self.put(17,lx,'+ Airport center','gold')
+            self.put(18,lx,'Inverse = selected','muted')
+            if h>=25: self.put(19,lx,'Inner / outer rings','muted')
+        if labels:
+            self.put(6,3,f'Callsigns ON | {shown}/{len(rows)} shown (zoom for space)','muted')
+        else: self.put(6,3,'Callsigns OFF | L toggles labels','muted')
+        if self.radar_pending: self.put(6,3,'Looking up airport...','gold')
         if selected:
             a=selected
-            x,y=adsb_radar.plot_cell(a['distance'],a['bearing'],self.radar_range,rx,ry)
-            self.put(cy+y,cx+x,adsb_radar.heading_symbol(a.get('track')),'select',True)
-            call=str(a.get('flight') or a['hex']).strip()
+            call=adsb_radar.callsign(a)
             self.put(h-7,3,f'{index+1}/{len(rows)} {call} [{a["hex"]}]  {a["distance"]:.1f} km / {a["bearing"]:.0f} deg','gold')
             alt=a.get('alt_baro',a.get('altitude','-')); speed=a.get('gs',a.get('speed','-'))
             self.put(h-6,3,f'Alt {alt} ft | Speed {speed} kt | Track {a.get("track","-")} | Pos age {a["position_age"]:.0f}s','white')
         else:
             self.put(h-7,3,'No recent aircraft positions within this range.','muted')
             self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
-        self.put(h-5,3,f'+ center | o unknown track | rings {self.radar_range/2:g}/{self.radar_range} km | arrows track','muted')
+        self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | L Callsigns | V Legend | E Logs','muted')
         self.hint('M Table  A Code  C Browse  +/- Zoom  ↑↓ Select  Z Reset  R Restart')
 
     def adsb_key(self,k):
@@ -993,6 +1039,10 @@ class App:
                 except ValueError as exc: self.flash(str(exc))
         elif k=='c': self.geo_open(return_page='adsb')
         elif k=='r': self.b.adsb()
+        elif k=='l' and self.radar_view:
+            self.cfg['radar_callsigns']=not self.cfg['radar_callsigns']; self.save()
+        elif k=='v' and self.radar_view:
+            self.cfg['radar_legend']=not self.cfg['radar_legend']; self.save()
         elif k=='z' and self.radar_view: self.radar_range=50
         elif k in ('+','=','-','_') and self.radar_view:
             ranges=adsb_radar.RANGES; index=ranges.index(self.radar_range)
