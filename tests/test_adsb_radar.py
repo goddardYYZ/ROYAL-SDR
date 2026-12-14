@@ -28,6 +28,28 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(radar.selected_index(visible,"b"),1)
         self.assertEqual(radar.selected_index(visible,"missing"),0)
 
+    def test_altitude_colors(self):
+        cases=[("ground","alt_ground"),(-100,"alt_low"),(0,"alt_low"),(9999,"alt_low"),
+               (10000,"alt_mid"),(19999,"alt_mid"),(20000,"alt_high"),
+               (29999,"alt_high"),(30000,"alt_cruise"),(None,"alt_unknown"),
+               (float("nan"),"alt_unknown"),(True,"alt_unknown")]
+        for raw,expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(radar.altitude_color({"alt_baro":raw}),expected)
+        self.assertEqual(radar.altitude_color({"altitude":12000}),"alt_mid")
+        self.assertEqual(radar.altitude_color({"alt_baro":None,"altitude":35000}),"alt_cruise")
+
+    def test_callsign_and_label_collisions(self):
+        self.assertEqual(radar.callsign({"flight":" ACA123  ","hex":"abc123"}),"ACA123")
+        self.assertEqual(radar.callsign({"flight":"   ","hex":"abc123"}),"ABC123")
+        self.assertEqual(radar.callsign({"flight":"AB\x1b12"}),"AB12")
+        points=[(10,5,"FIRST","alt_low"),(12,5,"SECOND","alt_mid"),
+                (2,7,"LEFT","alt_high"),(18,3,"TOP","alt_cruise")]
+        labels=radar.label_positions(points,{(2,6)},(1,3,20,9))
+        self.assertEqual(labels,[(8,4,"FIRST","alt_low")])
+        self.assertEqual(radar.label_positions([(1,4,"EDGE","alt_low")],set(),(1,3,20,9)),
+                         [(1,3,"EDGE","alt_low")])
+
     def test_symbols_and_rings(self):
         self.assertEqual(radar.heading_symbol(0),"↑")
         self.assertEqual(radar.heading_symbol(90),"→")
