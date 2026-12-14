@@ -267,9 +267,12 @@ def load_directory(refresh=False, path=CACHE, include_airports=False, include_ge
     """Cache the complete worldwide directory; never send coordinates upstream."""
     include_airports = include_airports or include_geography
     saved = {}
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        saved = {}
     if not refresh:
         try:
-            saved = json.loads(path.read_text(encoding="utf-8"))
             if saved["version"] in (1, 2, 3) and saved["channels"]:
                 if not include_airports:
                     return saved["channels"], saved["updated"]
@@ -289,7 +292,7 @@ def load_directory(refresh=False, path=CACHE, include_airports=False, include_ge
         airports = parse_airports(airport_csv)
         channels = parse_directory(airport_csv, download_csv("airport-frequencies.csv"), airports=airports)
         updated = time.time()
-    geography = geographic_labels(download_csv("countries.csv"), download_csv("regions.csv")) if include_geography else {}
+    geography = geographic_labels(download_csv("countries.csv"), download_csv("regions.csv")) if include_geography else (saved.get("geography",{}) if isinstance(saved,dict) else {})
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_name = None
     try:
