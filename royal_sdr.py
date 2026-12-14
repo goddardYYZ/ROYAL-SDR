@@ -9,6 +9,7 @@ import math
 import os
 import queue
 import airband
+import adsb_radar
 import fm_stereo
 import fm_iq
 from pathlib import Path
@@ -394,6 +395,7 @@ class App:
         self.air_wifi_allowed=False; self.air_position_source=''
         self.geo_airports={}; self.geo_labels={}; self.geo_path=[]; self.geo_options=[]; self.geo_sel=0; self.geo_filter=''; self.geo_error=''
         self.fm_analyzer=False; self.gain_trial=None
+        self.geo_return='airband'; self.radar_view=False; self.radar_center=None; self.radar_label=''; self.radar_range=50; self.radar_selected=None; self.radar_pending=False; self.radar_token=0
         self.colors={}; self.setup()
 
     def setup(self):
@@ -481,7 +483,10 @@ class App:
     def enter(self,index):
         self.b.stop(); self.b.error=''; self.offset=0; self.next_tune=0; self.from_scan=False; self.from_airband=False
         if index in (0,1): self.tune('FM' if index==0 else 'AM',self.cfg['fm' if index==0 else 'am'])
-        elif index==2: self.page='adsb'; self.b.adsb()
+        elif index==2:
+            self.page='adsb'; self.b.adsb()
+            if self.demo and self.radar_center is None:
+                self.set_radar_airport(airband.demo_airports()[0]['CYYZ'])
         elif index==3: self.page='scan'; self.reset_scan()
         elif index==4: self.page='settings'; self.sel=0
         elif index==5: self.page='diag'; self.sel=0
@@ -490,6 +495,7 @@ class App:
             if self.demo and self.air_location is None and not self.air_busy: self.air_lookup(use_gps=True)
 
     def go_home(self):
+        self.radar_token+=1; self.radar_pending=False
         self.b.stop(); self.b.error=''; self.next_tune=0; self.page='home'; self.sel=0; self.from_airband=False
 
     def tune(self,mode,hz):
@@ -713,6 +719,13 @@ class App:
         while True:
             try: event=self.air_queue.get_nowait()
             except queue.Empty: return
+            if len(event)==4 and event[0]=='radar_center':
+                _,token,airport,error=event; self.air_busy=False
+                if token==self.radar_token:
+                    self.radar_pending=False
+                    if error: self.flash('Airport lookup failed: '+error)
+                    else: self.set_radar_airport(airport)
+                continue
             if len(event)==4 and event[0]=='geography':
                 _,airports,labels,error=event; self.air_busy=False
                 self.geo_error=error or ''
@@ -753,9 +766,10 @@ class App:
         self.put(h-5,3,'A Airport  C Browse  G Auto  W Wi-Fi  L Manual  R Radius','muted')
         self.hint('↑↓ Select   Enter Listen   U Update   F Tune   Esc Home   Q Quit')
 
-    def geo_open(self,refresh=False):
+    def geo_open(self,refresh=False,return_page=None):
         if self.air_busy:
             self.flash('A location lookup is already running.'); return
+        if return_page is not None: self.geo_return=return_page
         self.page='airgeo'; self.geo_path=[]; self.geo_filter=''; self.geo_error=''
         if self.geo_airports and not refresh:
             self.geo_rebuild(); return
@@ -775,7 +789,7 @@ class App:
     def geo_page(self):
         levels=('COUNTRY','STATE / PROVINCE / REGION','CITY / MUNICIPALITY','AIRPORT')
         level=len(self.geo_path)
-        self.header('AIRBAND / LOCATION BROWSER','Choose '+levels[level]+' / '+('SIMULATED DATA' if self.demo else 'OurAirports'))
+        self.header(('ADS-B' if self.geo_return=='adsb' else 'AIRBAND')+' / LOCATION BROWSER','Choose '+levels[level]+' / '+('SIMULATED DATA' if self.demo else 'OurAirports'))
         labels=[self.geo_labels.get('countries',{}).get(x,x) if i==0 else self.geo_labels.get('regions',{}).get(x,x) if i==1 else x for i,x in enumerate(self.geo_path)]
         self.put(7,3,' > '.join(x or 'Not listed' for x in labels) or 'Worldwide','gold')
         if self.air_busy: self.put(8,3,'Loading airport geography (first use downloads data)...','muted')
@@ -786,7 +800,7 @@ class App:
         for i,(_,label) in enumerate(self.geo_options[start:start+count],start):
             self.put(10+i-start,3,' '+label,'select' if i==self.geo_sel else 'white')
         if level==3:
-            self.put(h-5,3,'Select an airport to use its coordinates and find nearby channels.','muted')
+            self.put(h-5,3,'Select an airport to center the radar.' if self.geo_return=='adsb' else 'Select an airport to use its coordinates and find nearby channels.','muted')
         else: self.put(h-5,3,'Counts are indexed airports; city names are served municipalities.','muted')
         self.hint('↑↓ Select  Enter Open  S Search  C Clear  U Refresh  Esc Back')
 
@@ -809,6 +823,8 @@ class App:
                 self.geo_path.append(key); self.geo_filter=''; self.geo_rebuild()
             else:
                 airport=self.geo_airports[key]
+                if self.geo_return=='adsb':
+                    self.page='adsb'; self.set_radar_airport(airport); return
                 self.page='airband'
                 label=('DEMO airport ' if self.demo else 'Airport ')+airport['code']+(' / '+airport['iata'] if airport.get('iata') else '')
                 self.air_lookup(location=(airport['lat'],airport['lon']),position_source=label)
@@ -836,7 +852,7 @@ class App:
                 if value is not None:
                     try: self.air_lookup(airport_code=airband.normalize_airport_code(value))
                     except ValueError as exc: self.flash(str(exc))
-            elif k=='c': self.geo_open()
+            elif k=='c': self.geo_open(return_page='airband')
             elif k=='g':
                 self.air_lookup(use_gps=True,allow_wifi=self.air_wifi_consent())
             elif k=='w':
@@ -872,6 +888,7 @@ class App:
         self.hint('↑ ↓ Select   Enter Listen   D Delete   Esc Back')
 
     def adsb(self):
+        if self.radar_view: self.radar_page(); return
         self.header('AIR TRAFFIC / ADS-B','1090 MHz  /  Live local aircraft messages')
         d=self.b.aircraft() if self.b.mode else {}; aircraft=[a for a in d.get('aircraft',[]) if (a.get('seen') or 0)<60]
         aircraft.sort(key=lambda a:(a.get('seen') or 0))
@@ -889,7 +906,107 @@ class App:
             age=a.get('seen'); age=f'{age:.0f}s' if isinstance(age,(float,int)) else '-'
             self.put(11+i,3,f"{str(field('hex'))[:7]:7} {str(field('flight')).strip()[:9]:9} {str(field('alt_baro','altitude')):>7}  {str(field('gs','speed')):>7}  {str(field('track')):>5}  {num('lat'):>7}  {num('lon'):>7}  {age:>4}")
         if not aircraft: self.put(12,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
-        self.hint('↑ ↓ Scroll   R Restart receiver   E Error details   Esc Home')
+        self.hint('M Radar  A Airport code  C Browse  ↑↓ Scroll  R Restart  Esc Home')
+
+    def set_radar_airport(self,airport):
+        self.radar_center=adsb_radar.position(airport['lat'],airport['lon'])
+        self.radar_label=airport['code']+(' / '+airport['iata'] if airport.get('iata') else '')
+        self.radar_selected=None; self.radar_view=True
+
+    def radar_lookup(self,code):
+        if self.air_busy:
+            self.flash('A location lookup is already running.'); return
+        self.air_busy=True; self.radar_pending=True; self.radar_token+=1
+        token=self.radar_token
+        def worker():
+            try:
+                if self.demo: airports,_=airband.demo_airports()
+                else: _,_,airports=airband.load_directory(include_airports=True)
+                airport=airband.airport_by_code(airports,code)
+                self.air_queue.put(('radar_center',token,airport,None))
+            except Exception as exc:
+                self.air_queue.put(('radar_center',token,None,str(exc)))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def radar_rows(self):
+        if self.radar_center is None or not self.b.mode: return []
+        data=self.b.aircraft()
+        if not isinstance(data,dict): return []
+        # Do not plot a stale decoder snapshot even if its embedded ages look fresh.
+        if not self.demo:
+            now=adsb_radar.number(data.get('now'))
+            if now is not None and time.time()-now>60: return []
+            try:
+                if time.time()-(self.b.adsdir/'aircraft.json').stat().st_mtime>60: return []
+            except OSError: return []
+        return adsb_radar.visible(data.get('aircraft') or [],self.radar_center,self.radar_range)
+
+    def radar_page(self):
+        self.header('AIR TRAFFIC / RADAR','1090 MHz | North up | Local reported positions only')
+        if self.radar_pending: self.put(6,3,'Looking up airport...', 'gold')
+        if self.radar_center is None:
+            self.put(8,3,'No radar center selected. Press A for an airport code or C to browse.','gold')
+            self.put(10,3,'Example: YYZ or CYYZ. The receiver continues collecting locally.','muted')
+            self.hint('A Airport code  C Browse  M Table  R Restart  Esc Back')
+            return
+        rows=self.radar_rows()
+        index=adsb_radar.selected_index(rows,self.radar_selected)
+        selected=rows[index] if rows else None
+        self.radar_selected=selected['hex'] if selected else None
+        h,w=self.s.getmaxyx()
+        self.put(7,3,f'{self.radar_label} | Radius {self.radar_range} km | {len(rows)} positioned aircraft','gold',True)
+        # Approximate 2:1 terminal cell aspect ratio. Reserve three rows for details.
+        ry=max(2,(h-16)//2); rx=min((w-10)//2,2*ry)
+        cx=w//2; cy=9+ry
+        cells=adsb_radar.ring_cells(rx,ry)
+        for (x,y),mark in cells.items(): self.put(cy+y,cx+x,mark,'muted')
+        self.put(cy-ry,cx,'N','gold'); self.put(cy+ry,cx,'S','gold')
+        self.put(cy,cx-rx,'W','gold'); self.put(cy,cx+rx,'E','gold')
+        self.put(cy,cx,'+','gold',True)
+        occupied={(0,0)}
+        # Plot farthest first so nearby and selected aircraft remain visible.
+        for a in reversed(rows):
+            if selected and a['hex']==selected['hex']: continue
+            x,y=adsb_radar.plot_cell(a['distance'],a['bearing'],self.radar_range,rx,ry)
+            if (x,y)==(0,0): continue
+            self.put(cy+y,cx+x,adsb_radar.heading_symbol(a.get('track')),'white')
+            occupied.add((x,y))
+        if selected:
+            a=selected
+            x,y=adsb_radar.plot_cell(a['distance'],a['bearing'],self.radar_range,rx,ry)
+            self.put(cy+y,cx+x,adsb_radar.heading_symbol(a.get('track')),'select',True)
+            call=str(a.get('flight') or a['hex']).strip()
+            self.put(h-7,3,f'{index+1}/{len(rows)} {call} [{a["hex"]}]  {a["distance"]:.1f} km / {a["bearing"]:.0f} deg','gold')
+            alt=a.get('alt_baro',a.get('altitude','-')); speed=a.get('gs',a.get('speed','-'))
+            self.put(h-6,3,f'Alt {alt} ft | Speed {speed} kt | Track {a.get("track","-")} | Pos age {a["position_age"]:.0f}s','white')
+        else:
+            self.put(h-7,3,'No recent aircraft positions within this range.','muted')
+            self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
+        self.put(h-5,3,f'+ center | o unknown track | rings {self.radar_range/2:g}/{self.radar_range} km | arrows track','muted')
+        self.hint('M Table  A Code  C Browse  +/- Zoom  ↑↓ Select  Z Reset  R Restart')
+
+    def adsb_key(self,k):
+        if k=='m': self.radar_view=not self.radar_view
+        elif k=='a':
+            if self.air_busy: self.flash('A location lookup is already running.'); return
+            code=self.prompt('Radar center: IATA / ICAO airport code (YYZ or CYYZ)','')
+            if code is not None:
+                try: self.radar_lookup(airband.normalize_airport_code(code))
+                except ValueError as exc: self.flash(str(exc))
+        elif k=='c': self.geo_open(return_page='adsb')
+        elif k=='r': self.b.adsb()
+        elif k=='z' and self.radar_view: self.radar_range=50
+        elif k in ('+','=','-','_') and self.radar_view:
+            ranges=adsb_radar.RANGES; index=ranges.index(self.radar_range)
+            self.radar_range=ranges[max(0,min(len(ranges)-1,index+(-1 if k in ('+','=') else 1)))]
+        elif k in (curses.KEY_UP,curses.KEY_DOWN):
+            step=-1 if k==curses.KEY_UP else 1
+            if self.radar_view:
+                rows=self.radar_rows()
+                if rows:
+                    index=adsb_radar.selected_index(rows,self.radar_selected)
+                    self.radar_selected=rows[(index+step)%len(rows)]['hex']
+            else: self.offset=max(0,self.offset+step)
 
     def reset_scan(self):
         self.bins=[]; self.peaks=[]; self.scan_sel=0; self.sweeps=0; self.repeat=True; self.b.scan(self.band)
@@ -1046,7 +1163,9 @@ class App:
             elif self.page=='airgeo':
                 if self.geo_path and not self.air_busy:
                     self.geo_path.pop(); self.geo_filter=''; self.geo_rebuild()
-                else: self.page='airband'
+                else: self.page=self.geo_return
+            elif self.page=='adsb' and self.radar_view:
+                self.radar_view=False
             elif self.page=='favorites': self.page='radio'
             elif self.page=='bands': self.page='scan'
             elif self.page=='radio' and self.from_airband:
@@ -1078,10 +1197,7 @@ class App:
         elif self.page=='airgeo': self.geo_key(k)
         elif self.page=='radio': self.radio_key(k)
         elif self.page=='scan': self.scan_key(k)
-        elif self.page=='adsb':
-            if k=='r': self.b.adsb()
-            elif k==curses.KEY_UP: self.offset=max(0,self.offset-1)
-            elif k==curses.KEY_DOWN: self.offset+=1
+        elif self.page=='adsb': self.adsb_key(k)
         elif self.page=='diag' and k=='t': self.log_return='diag'; self.test()
         elif self.page=='logs':
             if k==curses.KEY_UP: self.offset=max(0,self.offset-1)
