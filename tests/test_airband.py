@@ -52,6 +52,55 @@ class AirbandTests(unittest.TestCase):
                     airband.load_directory(refresh=True, path=path)
             self.assertEqual(airband.load_directory(path=path), (rows, stamp))
 
+    def test_airport_codes_and_geography(self):
+        airports,labels=airband.demo_airports()
+        self.assertEqual(airband.airport_by_code(airports," yyz ")["ident"],"CYYZ")
+        self.assertEqual(airband.airport_by_code(airports,"CYYZ")["iata"],"YYZ")
+        for invalid in ("","YY","123","ZZZ"):
+            with self.assertRaises(ValueError):
+                airband.airport_by_code(airports,invalid)
+        duplicate=dict(airports["CYYZ"],ident="OTHER",code="OTHR")
+        with self.assertRaisesRegex(ValueError,"Ambiguous"):
+            airband.airport_by_code(dict(airports,OTHER=duplicate),"YYZ")
+        countries=airband.geography_options(airports,labels)
+        self.assertEqual([k for k,_ in countries],["CA","US"])
+        regions=airband.geography_options(airports,labels,["CA"])
+        self.assertEqual([k for k,_ in regions],["CA-BC","CA-ON"])
+        cities=airband.geography_options(airports,labels,["CA","CA-ON"])
+        self.assertEqual([k for k,_ in cities],["Toronto"])
+        choices=airband.geography_options(airports,labels,["CA","CA-ON","Toronto"])
+        self.assertEqual([k for k,_ in choices],["CYYZ","CYTZ"])
+        self.assertEqual([k for k,_ in airband.filter_options(choices,"yyz")],["CYYZ"])
+        self.assertEqual([k for k,_ in airband.filter_options(regions,"ontario")],["CA-ON"])
+        self.assertEqual(airband.filter_options(countries,"no match"),[])
+
+    def test_geography_cache_upgrade(self):
+        import json
+        airport_data="ident,type,latitude_deg,longitude_deg,name,icao_code,iata_code,iso_country,iso_region,municipality\nNEAR,large_airport,43.6,-79.6,Near airport,TEST,TST,CA,CA-ON,Toronto\n"
+        countries="code,name\nCA,Canada\n"
+        regions="code,name\nCA-ON,Ontario\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"cache.json"
+            rows=airband.parse_directory(AIRPORTS,FREQUENCIES)
+            old=dict(version=2,updated=1,channels=rows,airports=airband.parse_airports(AIRPORTS))
+            path.write_text(json.dumps(old))
+            with patch("airband.download_csv",side_effect=OSError("offline")):
+                with self.assertRaises(OSError):
+                    airband.load_directory(path=path,include_geography=True)
+            self.assertEqual(json.loads(path.read_text()),old)
+            with patch("airband.download_csv",side_effect=[airport_data,FREQUENCIES,countries,regions]) as download:
+                result=airband.load_directory(path=path,include_geography=True)
+                self.assertEqual(download.call_count,4)
+            _,_,airports,labels=result
+            self.assertEqual(airports["NEAR"]["city"],"Toronto")
+            self.assertEqual(airports["NEAR"]["country"],"CA")
+            self.assertEqual(airports["NEAR"]["region"],"CA-ON")
+            self.assertEqual(labels["regions"]["CA-ON"],"Ontario")
+            with patch("airband.download_csv",side_effect=AssertionError("unexpected download")):
+                self.assertEqual(airband.load_directory(path=path,include_geography=True),result)
+                self.assertEqual(airband.load_directory(path=path,include_airports=True),result[:3])
+                self.assertEqual(airband.load_directory(path=path),result[:2])
+
     def test_gps_fix(self):
         with patch("airband.socket.create_connection") as connect:
             sock = connect.return_value.__enter__.return_value
