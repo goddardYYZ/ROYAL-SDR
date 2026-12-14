@@ -161,6 +161,12 @@ if [[ $branch == testing ]]; then
 fi
 
 if [[ $branch == testing ]]; then
+    if ! python3 -c 'import numpy, scipy' >/dev/null 2>&1; then
+        if ! sudo apt-get install -y python3-numpy python3-scipy; then
+            warn 'IQ DSP dependencies unavailable; rtl_fm fallback remains available.'
+            partial=1
+        fi
+    fi
     fm_dest="${XDG_DATA_HOME:-$HOME/.local/share}/royal-sdr/fm-tools"
     if [[ ! -x "$fm_dest/royal-fm-demux" ]] || { [[ ! -x "$fm_dest/redsea" ]] && ! has redsea; }; then
         if ask 'Install FM stereo and RDS decoders from upstream source (recommended)?'; then
@@ -196,7 +202,7 @@ if ! has paplay && ! has aplay && ! has play; then
 fi
 python3 "$target/royal_sdr.py" --version
 if [[ $branch == testing ]]; then
-    (cd "$target" && python3 -c 'import airband, fm_stereo')
+    (cd "$target" && python3 -c 'import airband, fm_stereo, fm_iq')
 fi
 
 printf '\n[4/4] Creating launch command...\n'
