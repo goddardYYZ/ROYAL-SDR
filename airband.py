@@ -13,8 +13,10 @@ import tempfile
 import time
 from urllib.request import Request, urlopen
 
+from release_info import VERSION, namespace
+
 BASE = "https://davidmegginson.github.io/ourairports-data/"
-CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "royal-sdr-testing" / "airband.json"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / namespace() / "airband.json"
 LOW, HIGH = 118_000_000, 137_000_000
 LIMIT = 48 * 1024 * 1024
 
@@ -101,7 +103,7 @@ def wifi_fix():
     body = json.dumps({"wifiAccessPoints": points, "considerIp": False,
                        "fallbacks": {"ipf": False, "lacf": False}}).encode("utf-8")
     request = Request(WIFI_URL, data=body, headers={
-        "Content-Type": "application/json", "User-Agent": "Royal-SDR/1.1-dev"
+        "Content-Type": "application/json", "User-Agent": "Royal-SDR/" + VERSION
     }, method="POST")
     try:
         with urlopen(request, timeout=12) as response:
