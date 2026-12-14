@@ -28,7 +28,14 @@ If curl is unavailable, download [install.sh](https://github.com/goddardYYZ/ROYA
 | Stable (recommended) | `~/.local/bin/royal-sdr` | `~/.local/bin/royal-sdr --demo` |
 | Testing | `~/.local/bin/royal-sdr-testing` | `~/.local/bin/royal-sdr-testing --demo` |
 
-If `~/.local/bin` is on PATH, use the short command directly.
+If `~/.local/bin` is on your PATH, you can use these shorter commands from any directory:
+
+| Channel | Launch | Demo mode |
+| --- | --- | --- |
+| Stable (recommended) | `royal-sdr` | `royal-sdr --demo` |
+| Testing | `royal-sdr-testing` | `royal-sdr-testing --demo` |
+
+If a short command is not found, use the full launcher path from the previous table.
 
 ### Updating an existing installation
 
@@ -46,7 +53,7 @@ The installer requires Bash, APT, sudo and internet for installation or repair. 
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
 | Airband | Worldwide airport-code and geographic lookup, GPSD, Wi-Fi or manual location |
 
-Python 3.8+ with curses; optional NumPy/SciPy for IQ FM. One receiver mode at a time. Airport data are downloaded on first use and cached for offline lookup. Some advanced reception features remain experimental.
+Python 3.8+ with curses; optional NumPy/SciPy for IQ FM. One receiver mode at a time. Airport data are downloaded on first use and cached for offline lookup.
 
 ## Manual installation (alternative)
 
@@ -75,7 +82,7 @@ Home: Up/Down, Enter, or shortcuts 1–7. Q quits; Esc returns to the previous s
 - S: save named station. L: list saved stations; Enter tunes and D deletes.
 - FM supports 48 kHz two-channel output via stereodemux and RDS/RBDS via redsea. Without stereodemux, the legacy 32 kHz mono receiver remains available. AM/NFM use 24 kHz PCM. The meter measures demodulated audio, not calibrated RF strength. AM supports compatible HF hardware and VHF airband tuning. NFM listening is accessible via the scanner.
 
-### FM stereo and broadcast text (experimental)
+### FM stereo and broadcast text
 
 From the FM screen, press **T** to switch stereo/mono output without losing RDS when the enhanced decoder is running. Press **D** to switch de-emphasis between 75 microseconds (Canada/USA default) and 50 microseconds (most of Europe); this restarts the receiver. Mono reduces stereo-subcarrier noise on weak stations. Press B to cycle stereo separation through 25%, 50% (default), 75%, and 100%; this changes the stereo difference level without restarting. Press G to adjust tuner gain while on the FM screen (restarts reception). The RDS screen reports decoded groups, block error rate (BLER) when supplied by redsea, and partial station/text values prefixed with ~. Zero groups means no usable RDS groups yet; a high BLER indicates decoding errors, not a calibrated RF signal-strength measurement. Try 20, 30 and 40 dB gain and reposition the antenna. The legacy mono path still cannot decode RDS. The stereo label indicates the selected output mode, not verified pilot lock.
 
@@ -83,7 +90,7 @@ The enhanced receiver defaults to `rtl_sdr` at 2.4 MS/s and a streaming NumPy/Sc
 
 To install the optional FM helpers, download the current installer from main, select your installed channel, then **Update / repair installation** if already installed. Accept the FM decoder build prompt. The installer uses distro compiler/development packages, builds upstream stereodemux master and redsea v1.0.1 without root, and copies the binaries into `${XDG_DATA_HOME:-~/.local/share}/royal-sdr/fm-tools/`. The IQ path requires NumPy/SciPy; the installer installs their distro packages when available. If a build fails, consult the upstream build instructions; legacy mono remains available if stereodemux is absent. Diagnostics reports helper availability. Actual stereo separation and live RDS reception have not yet been verified on physical hardware.
 
-### IQ receiver and live FM analyzer (experimental)
+### IQ receiver and live FM analyzer
 
 Run the updated installer and select Update / repair to install `python3-numpy python3-scipy` if needed. The IQ path tunes 250 kHz above the desired station to avoid center DC, translates digitally, filters the RF channel, and demodulates at 480 kHz before resampling the un-deemphasized multiplex to 192 kHz. The audio and RDS decoders receive the same multiplex, before audio low-pass and de-emphasis. The stereo and RDS helper binaries are still needed for their respective features.
 
@@ -104,7 +111,7 @@ The analyzer reports ADC RMS in dBFS, observed peak-to-peak sample span, percent
 
 The original mono receiver remains available when the stereo helper is missing. If NumPy/SciPy or rtl_sdr is absent, the enhanced receiver falls back to rtl_fm. If IQ processing fails during reception, use X and R to retry with the original multiplex path. CPU load, driver compatibility and physical reception still need validation.
 
-### Civil VHF airband (experimental)
+### Civil VHF airband
 
 Open menu **7**. Press A for an airport code, C for geographic browsing, G for automatic positioning (GPS first, Wi-Fi fallback if authorized), W for Wi-Fi only, or L to enter latitude and longitude in decimal degrees. The program lists airport voice channels within 100 km by default, sorted by airport distance. R changes the radius (1–500 km); U refreshes the directory using the current location. Select with Up/Down and Enter to listen in AM; Esc returns to the list. F tunes manually without downloading data.
 
@@ -124,13 +131,13 @@ The first real lookup downloads the worldwide [OurAirports public-domain data](h
 
 Only civil VHF voice entries from 118 MHz inclusive to 137 MHz exclusive are shown. Frequency values are used as supplied; 8.33 kHz channel-designator conversion is not implemented. Directory coverage and accuracy vary; airport distance is not reception range. Not an authoritative aviation source or suitable for navigation or safety-critical use. Observe local laws regarding reception and disclosure. The receiver is receive-only.
 
-Main and testing use separate launchers, settings and airport caches. Advanced reception features remain experimental in this release.
+Main and testing use separate launchers, settings and airport caches.
 
 ### Aircraft
 
 Live local 1090 MHz Mode S / ADS-B table. ICAO, callsign, altitude, ground speed, track, position, message age and counts when reported. Missing data display as dashes. Up/Down scrolls; R restarts. A suitable 1090 MHz antenna and unobstructed placement improve reception. No online flight data are used. The decoder runs locally without enabling network ports.
 
-#### ADS-B radar (experimental)
+#### ADS-B radar
 
 Open menu **3**. The existing aircraft table is still the default. Press **M** to toggle the north-up radar. Press **A** and enter YYZ or CYYZ (or any indexed IATA/ICAO code) to center the radar on that airport. Press **C** to use the same country > region > municipality > airport browser as Airband. Selecting an airport opens the radar without restarting the decoder or altering Airband's search location. The airport directory is cached and the first lookup may require internet.
 
