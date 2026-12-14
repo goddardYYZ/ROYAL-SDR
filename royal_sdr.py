@@ -842,7 +842,9 @@ class App:
             elif k=='w':
                 if self.air_wifi_consent(): self.air_lookup(wifi_only=True,allow_wifi=True)
                 else: self.flash('Wi-Fi positioning declined. Use G or L.')
-            elif k=='u': self.air_lookup(location=self.air_location,refresh=True)
+            elif k=='u':
+                self.geo_airports={}; self.geo_labels={}
+                self.air_lookup(location=self.air_location,refresh=True)
             elif k=='l':
                 default='' if self.air_location is None else ', '.join(map(str,self.air_location))
                 value=self.prompt('Latitude, longitude (decimal degrees)',default)
