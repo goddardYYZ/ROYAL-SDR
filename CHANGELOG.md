@@ -2,6 +2,8 @@
 
 ## 1.1-dev (testing)
 
+- Add north-up ADS-B radar with airport-code/geography center selection, range rings, zoom, aircraft selection and live local position filtering.
+
 - Add airport IATA/ICAO search and searchable country, region, municipality and airport browser with offline cache upgrade.
 
 - Add optional offset-tuned IQ FM receiver with adjustable channel filtering and streaming multiplex demodulation.
