@@ -16,7 +16,7 @@
 
 
 
-A black-and-gold, keyboard-driven Linux terminal application for a USB RTL-SDR. Receive-only, local processing, no account required. Internet is needed for the first airport directory download and optional updates. One radio mode at a time. Python 3.8+ with the standard-library curses module; no pip packages.
+A black-and-gold, keyboard-driven Linux terminal application for a USB RTL-SDR. Receive-only, local processing, no account required. Internet is needed for the first airport directory download and optional updates. One radio mode at a time. Python 3.8+ with curses. The optional IQ FM receiver uses NumPy/SciPy (available as APT packages); other modes do not need them.
 
 ## Easy installer (Ubuntu / Linux Mint / Debian)
 
@@ -55,7 +55,7 @@ Optional: install a separate testing command (no root):
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/royal-sdr-testing
-install -m 644 royal_sdr.py airband.py fm_stereo.py ~/.local/share/royal-sdr-testing/
+install -m 644 royal_sdr.py airband.py fm_stereo.py fm_iq.py ~/.local/share/royal-sdr-testing/
 cat > ~/.local/bin/royal-sdr-testing <<'EOF'
 #!/bin/sh
 exec python3 "$HOME/.local/share/royal-sdr-testing/royal_sdr.py" "$@"
@@ -82,9 +82,30 @@ Home: Up/Down, Enter, or shortcuts 1–7. Q quits; Esc returns to the previous s
 
 From the FM screen, press **T** to switch stereo/mono output without losing RDS when the enhanced decoder is running. Press **D** to switch de-emphasis between 75 microseconds (Canada/USA default) and 50 microseconds (most of Europe); this restarts the receiver. Mono reduces stereo-subcarrier noise on weak stations. Press B to cycle stereo separation through 25%, 50% (default), 75%, and 100%; this changes the stereo difference level without restarting. Press G to adjust tuner gain while on the FM screen (restarts reception). The RDS screen reports decoded groups, block error rate (BLER) when supplied by redsea, and partial station/text values prefixed with ~. Zero groups means no usable RDS groups yet; a high BLER indicates decoding errors, not a calibrated RF signal-strength measurement. Try 20, 30 and 40 dB gain and reposition the antenna. The legacy mono path still cannot decode RDS. The stereo label indicates the selected output mode, not verified pilot lock.
 
-The enhanced receiver uses one `rtl_fm` process at 192 kHz multiplex rate, [stereodemux](https://github.com/windytan/stereodemux) for 48 kHz stereo audio, and [redsea](https://github.com/windytan/redsea) for RDS/RBDS. Station name (PS), program type, RadioText and artist/title (RT+ where broadcast) are displayed. Text is received over the air, not from a streaming service. Stations may send only some fields or none; decoding can take time and needs a clean signal. Redsea uses partial output and BLER reporting; North American RBDS labels are selected with 75 microsecond de-emphasis. Changing stations clears old metadata. The legacy mono path has no RDS.
+The enhanced receiver defaults to `rtl_sdr` at 2.4 MS/s and a streaming NumPy/SciPy channel filter and FM discriminator, yielding 192 kHz multiplex samples. The older `rtl_fm` multiplex path remains selectable. It uses [stereodemux](https://github.com/windytan/stereodemux) for 48 kHz stereo audio, and [redsea](https://github.com/windytan/redsea) for RDS/RBDS. Station name (PS), program type, RadioText and artist/title (RT+ where broadcast) are displayed. Text is received over the air, not from a streaming service. Stations may send only some fields or none; decoding can take time and needs a clean signal. Redsea uses partial output and BLER reporting; North American RBDS labels are selected with 75 microsecond de-emphasis. Changing stations clears old metadata. The legacy mono path has no RDS.
 
-To install the optional FM helpers, download the current installer from testing, select testing, then **Update / repair installation** if already installed. Accept the FM decoder build prompt. The installer uses distro compiler/development packages, builds upstream stereodemux master and redsea v1.0.1 without root, and copies the binaries into `${XDG_DATA_HOME:-~/.local/share}/royal-sdr/fm-tools/`. No Python packages are needed. If a build fails, consult the upstream build instructions; legacy mono remains available if stereodemux is absent. Diagnostics reports helper availability. Actual stereo separation and live RDS reception have not yet been verified on physical hardware.
+To install the optional FM helpers, download the current installer from testing, select testing, then **Update / repair installation** if already installed. Accept the FM decoder build prompt. The installer uses distro compiler/development packages, builds upstream stereodemux master and redsea v1.0.1 without root, and copies the binaries into `${XDG_DATA_HOME:-~/.local/share}/royal-sdr/fm-tools/`. The IQ path requires NumPy/SciPy; the installer installs their distro packages when available. If a build fails, consult the upstream build instructions; legacy mono remains available if stereodemux is absent. Diagnostics reports helper availability. Actual stereo separation and live RDS reception have not yet been verified on physical hardware.
+
+### IQ receiver and live FM analyzer (experimental)
+
+Run the updated testing installer and select Update / repair to install `python3-numpy python3-scipy` if needed. The IQ path tunes 250 kHz above the desired station to avoid center DC, translates digitally, filters the RF channel, and demodulates at 480 kHz before resampling the un-deemphasized multiplex to 192 kHz. The audio and RDS decoders receive the same multiplex, before audio low-pass and de-emphasis. The stereo and RDS helper binaries are still needed for their respective features.
+
+While listening to FM:
+
+| Key | Action |
+| --- | --- |
+| P | Toggle live multiplex analyzer; reception continues |
+| W | Cycle nominal RF filter widths (160, 180, 200, 220, 240, 280 kHz); retunes |
+| A | Toggle adaptive stereo blending |
+| O | Test auto, 20, 30, 40, 49.6 dB gain for about 3.5 seconds each; audio temporarily muted |
+| C / Esc | Cancel an active gain trial and restore previous gain |
+| X | Switch between IQ DSP and rtl_fm multiplex receiver; retunes |
+| B | Cycle maximum stereo separation |
+| T | Force mono or re-enable stereo |
+
+The analyzer reports ADC RMS in dBFS, observed peak-to-peak sample span, percentage of samples on ADC rails, 19 kHz pilot contrast, 57 kHz RDS band contrast and a relative 0–80 kHz multiplex spectrum. These are not calibrated RF power/SNR, validated stereo lock or proof of an RDS transmission. Adaptive blend conservatively limits the selected stereo separation according to pilot contrast. Gain optimization selects the best median pilot contrast score with penalties for rail hits and low ADC level; it is not a guarantee of optimum RDS or audio quality. The chosen gain is saved globally like other receiver gain changes. Gain testing does not run continuously. Demo metrics are simulated.
+
+The original mono receiver remains available when the stereo helper is missing. If NumPy/SciPy or rtl_sdr is absent, the enhanced receiver falls back to rtl_fm. If IQ processing fails during reception, use X and R to retry with the original multiplex path. CPU load, driver compatibility and physical reception still need validation.
 
 ### Civil VHF airband (experimental)
 
