@@ -1004,15 +1004,14 @@ class App:
             shown=len(placed)
         if legend:
             lx=w-24
-            for y in range(8,h-5): self.put(y,lx-2,'│','muted')
+            for y in range(8,map_bottom+1): self.put(y,lx-2,'│','muted')
             self.put(8,lx,'ALTITUDE (ft)','gold',True)
             for i,(color,label) in enumerate(adsb_radar.ALTITUDE_LEGEND,9):
                 self.put(i,lx,'■ '+label,color,True)
-            self.put(15,lx,'↑ Ground track','white')
-            self.put(16,lx,'o Unknown track','white')
-            self.put(17,lx,'+ Airport center','gold')
-            self.put(18,lx,'Inverse = selected','muted')
-            if h>=25: self.put(19,lx,'Inner / outer rings','muted')
+            self.put(15,lx,'↑ Track / o Unknown','white')
+            self.put(16,lx,'+ Center / Inverse sel','gold')
+            if not all(color in self.colors for color,_ in adsb_radar.ALTITUDE_LEGEND):
+                self.put(8,lx,'ALTITUDE (no colors)','muted',True)
         if labels:
             self.put(6,3,f'Callsigns ON | {shown}/{len(rows)} shown (zoom for space)','muted')
         else: self.put(6,3,'Callsigns OFF | L toggles labels','muted')
