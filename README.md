@@ -144,12 +144,14 @@ Open menu **3**. The existing aircraft table is still the default. Press **M** t
 | C | Browse for a center airport |
 | + / - | Zoom in/out: 10, 25, 50, 100 or 200 km radius |
 | Up/Down | Select aircraft on radar; scroll in table |
+| L | Toggle callsign labels above aircraft (default off) |
+| V | Toggle radar legend (default on) |
 | Z | Reset range to 50 km |
 | R | Restart receiver |
 | E | View receiver logs |
 | Esc | Radar to table, then home |
 
-The outer and inner range rings represent the full and half radius. The center is marked +, arrows show reported ground track (not nose heading), and o indicates unknown track. The selected aircraft is highlighted with its callsign/ICAO, distance, bearing, altitude, speed and position age below the map. Positions older than 60 seconds, invalid coordinates, or positions outside the range are omitted from radar; aircraft without coordinates remain available in the table. Closely spaced aircraft can overlap on the terminal grid; use the arrow keys to inspect each aircraft. The terminal cell aspect ratio is approximate; a taller terminal gives a larger plot.
+The outer and inner range rings represent the full and half radius. The center is marked +, arrows show reported ground track (not nose heading), and o indicates unknown track. Aircraft markers and optional callsign labels are color-coded by reported barometric altitude (feet), using the legacy altitude field if needed. Ground is gray, below 10,000 ft green, 10,000–19,999 ft cyan, 20,000–29,999 ft blue, 30,000 ft and above magenta, and unknown altitude white. Basic terminal palettes may substitute colors; the on-screen legend shows the actual colors. This is reported altitude, not height above the airport. The selected aircraft is shown in inverse video, preserving its altitude color, with callsign/ICAO, distance, bearing, altitude, speed and position age below the map. L toggles callsigns (ICAO hex when unavailable); labels appear one row above symbols wherever they fit without covering other aircraft or compass marks. The selected aircraft has priority, then nearer aircraft; the screen shows how many labels fit. V toggles the legend to free map space. Both preferences are saved. Positions older than 60 seconds, invalid coordinates, or positions outside the range are omitted from radar; aircraft without coordinates remain available in the table. Closely spaced aircraft can overlap on the terminal grid; use the arrow keys to inspect each aircraft. The terminal cell aspect ratio is approximate; a taller terminal gives a larger plot.
 
 Selecting a distant airport does not extend physical reception range or fetch online aircraft. Only locally decoded positions are plotted. This is a receive-only, approximate situational display, not a navigation or air traffic control system. Demo mode starts with a simulated YYZ center and synthetic Toronto-area aircraft. No additional packages or map tiles are required.
 
