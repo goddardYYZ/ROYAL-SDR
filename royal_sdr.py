@@ -390,8 +390,9 @@ class App:
         self.bins=[]; self.peaks=[]; self.floor=0; self.threshold=8; self.scan_sel=0; self.repeat=True; self.sweeps=0
         self.notice=''; self.notice_until=0; self.running=True; self.offset=0; self.next_tune=0; self.from_scan=False
         self.from_airband=False; self.air_rows=[]; self.air_sel=0; self.air_location=None
-        self.air_radius=100; self.air_status='G: auto location, W: Wi-Fi, L: manual'; self.air_label=''; self.air_source=''; self.air_busy=False; self.air_queue=queue.Queue()
+        self.air_radius=100; self.air_status='A: airport code / C: browse locations / G: automatic'; self.air_label=''; self.air_source=''; self.air_busy=False; self.air_queue=queue.Queue()
         self.air_wifi_allowed=False; self.air_position_source=''
+        self.geo_airports={}; self.geo_labels={}; self.geo_path=[]; self.geo_options=[]; self.geo_sel=0; self.geo_filter=''; self.geo_error=''
         self.fm_analyzer=False; self.gain_trial=None
         self.colors={}; self.setup()
 
@@ -670,19 +671,25 @@ class App:
         return self.air_wifi_allowed
 
     def air_lookup(self, use_gps=False, location=None, refresh=False,
-                   wifi_only=False, allow_wifi=False, position_source=None):
+                   wifi_only=False, allow_wifi=False, position_source=None, airport_code=None):
         if self.air_busy:
             self.flash('A location lookup is already running.'); return
-        if not (use_gps or wifi_only) and location is None:
-            self.flash('Set a location with G, W or L first.'); return
+        if not (use_gps or wifi_only or airport_code) and location is None:
+            self.flash('Set a location with A, C, G, W or L first.'); return
         self.air_busy=True
-        self.air_status='Getting GPS fix...' if use_gps else 'Scanning Wi-Fi...' if wifi_only else 'Looking up nearby frequencies...'
+        self.air_status='Finding airport '+airport_code+'...' if airport_code else 'Getting GPS fix...' if use_gps else 'Scanning Wi-Fi...' if wifi_only else 'Looking up nearby frequencies...'
         radius=self.air_radius
         prior_source=self.air_position_source
         def worker():
             loc=location
             pos_source=position_source or prior_source
             try:
+                directory=None
+                if airport_code:
+                    if self.demo: airports,_=airband.demo_airports()
+                    else: directory,updated,airports=airband.load_directory(refresh,include_airports=True)
+                    airport=airband.airport_by_code(airports,airport_code)
+                    loc=(airport['lat'],airport['lon']); pos_source=('DEMO airport ' if self.demo else 'Airport ')+airport['code']+(' / '+airport['iata'] if airport.get('iata') else '')
                 if use_gps or wifi_only:
                     if self.demo:
                         loc=(0.0,0.0); pos_source='DEMO Wi-Fi (~150 m)' if wifi_only else 'DEMO GPS'
@@ -694,7 +701,7 @@ class App:
                 if self.demo:
                     rows=airband.demo_channels(*loc,radius); source='SIMULATED DATA'
                 else:
-                    directory,updated=airband.load_directory(refresh)
+                    if directory is None: directory,updated=airband.load_directory(refresh)
                     rows=airband.nearby(directory,*loc,radius)
                     source='OurAirports / cache '+time.strftime('%Y-%m-%d',time.localtime(updated))
                 self.air_queue.put((loc,rows,source,pos_source,None))
@@ -706,6 +713,13 @@ class App:
         while True:
             try: event=self.air_queue.get_nowait()
             except queue.Empty: return
+            if len(event)==4 and event[0]=='geography':
+                _,airports,labels,error=event; self.air_busy=False
+                self.geo_error=error or ''
+                if not error:
+                    self.geo_airports=airports; self.geo_labels=labels; self.geo_rebuild()
+                else: self.air_status='Location browser failed: '+error
+                continue
             if len(event)==1:
                 self.air_status=event[0]
                 continue
@@ -727,7 +741,7 @@ class App:
         location='Not set' if self.air_location is None else f'{self.air_location[0]:.4f}, {self.air_location[1]:.4f}'
         self.put(7,3,f'{self.air_position_source or "Location"}: {location}   Radius: {self.air_radius} km','gold')
         self.put(8,3,self.air_status,'muted')
-        self.put(9,3,self.air_source or 'GPS / Wi-Fi / manual; first lookup downloads airport data.','muted')
+        self.put(9,3,self.air_source or 'Airport code / geography / GPS / Wi-Fi / manual coordinates.','muted')
         self.put(10,3,'AIRPORT    DISTANCE  TYPE       FREQUENCY    NAME','muted')
         h,w=self.s.getmaxyx()
         count=max(1,h-17); start=max(0,self.air_sel-count+1)
@@ -736,8 +750,68 @@ class App:
         if self.air_rows:
             c=self.air_rows[self.air_sel]
             self.put(h-6,3,f'{c["code"]} / {c["description"]}','gold')
-        self.put(h-5,3,'G Auto  W Wi-Fi  L Manual loc  R Radius  U Update  F Tune','muted')
-        self.hint('Up/Down Select   Enter Listen   Esc Home   Q Quit')
+        self.put(h-5,3,'A Airport  C Browse  G Auto  W Wi-Fi  L Manual  R Radius','muted')
+        self.hint('↑↓ Select   Enter Listen   U Update   F Tune   Esc Home   Q Quit')
+
+    def geo_open(self,refresh=False):
+        if self.air_busy:
+            self.flash('A location lookup is already running.'); return
+        self.page='airgeo'; self.geo_path=[]; self.geo_filter=''; self.geo_error=''
+        if self.geo_airports and not refresh:
+            self.geo_rebuild(); return
+        self.geo_options=[]; self.geo_sel=0; self.air_busy=True
+        def worker():
+            try:
+                if self.demo: airports,labels=airband.demo_airports()
+                else: _,_,airports,labels=airband.load_directory(refresh,include_geography=True)
+                self.air_queue.put(('geography',airports,labels,None))
+            except Exception as exc: self.air_queue.put(('geography',{}, {},str(exc)))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def geo_rebuild(self):
+        options=airband.geography_options(self.geo_airports,self.geo_labels,self.geo_path)
+        self.geo_options=airband.filter_options(options,self.geo_filter); self.geo_sel=0
+
+    def geo_page(self):
+        levels=('COUNTRY','STATE / PROVINCE / REGION','CITY / MUNICIPALITY','AIRPORT')
+        level=len(self.geo_path)
+        self.header('AIRBAND / LOCATION BROWSER','Choose '+levels[level]+' / '+('SIMULATED DATA' if self.demo else 'OurAirports'))
+        labels=[self.geo_labels.get('countries',{}).get(x,x) if i==0 else self.geo_labels.get('regions',{}).get(x,x) if i==1 else x for i,x in enumerate(self.geo_path)]
+        self.put(7,3,' > '.join(x or 'Not listed' for x in labels) or 'Worldwide','gold')
+        if self.air_busy: self.put(8,3,'Loading airport geography (first use downloads data)...','muted')
+        elif self.geo_error: self.put(8,3,'Lookup failed: '+self.geo_error,'red')
+        else: self.put(8,3,f'{len(self.geo_options)} matches'+(' | Filter: '+self.geo_filter if self.geo_filter else ''),'muted')
+        h,w=self.s.getmaxyx(); count=max(1,h-15)
+        start=max(0,self.geo_sel-count+1)
+        for i,(_,label) in enumerate(self.geo_options[start:start+count],start):
+            self.put(10+i-start,3,' '+label,'select' if i==self.geo_sel else 'white')
+        if level==3:
+            self.put(h-5,3,'Select an airport to use its coordinates and find nearby channels.','muted')
+        else: self.put(h-5,3,'Counts are indexed airports; city names are served municipalities.','muted')
+        self.hint('↑↓ Select  Enter Open  S Search  C Clear  U Refresh  Esc Back')
+
+    def geo_key(self,k):
+        if self.air_busy: return
+        if k=='u': self.geo_open(refresh=True); return
+        if k=='s':
+            query=self.prompt('Filter current list by name or code',self.geo_filter)
+            if query is not None: self.geo_filter=query; self.geo_rebuild()
+            return
+        if k=='c': self.geo_filter=''; self.geo_rebuild(); return
+        n=len(self.geo_options)
+        if k in (curses.KEY_UP,curses.KEY_DOWN,curses.KEY_PPAGE,curses.KEY_NPAGE):
+            count=max(1,self.s.getmaxyx()[0]-15)
+            step={curses.KEY_UP:-1,curses.KEY_DOWN:1,curses.KEY_PPAGE:-count,curses.KEY_NPAGE:count}[k]
+            self.geo_sel=max(0,min(n-1,self.geo_sel+step)); return
+        if k in ('\n','\r',curses.KEY_ENTER) and n:
+            key,_=self.geo_options[self.geo_sel]
+            if len(self.geo_path)<3:
+                self.geo_path.append(key); self.geo_filter=''; self.geo_rebuild()
+            else:
+                airport=self.geo_airports[key]
+                self.page='airband'
+                label=('DEMO airport ' if self.demo else 'Airport ')+airport['code']+(' / '+airport['iata'] if airport.get('iata') else '')
+                self.air_lookup(location=(airport['lat'],airport['lon']),position_source=label)
 
     def air_listen(self,hz,label):
         self.from_airband=True; self.air_label=label; self.tune('AM',hz)
@@ -755,9 +829,15 @@ class App:
                     if not airband.LOW<=hz<airband.HIGH: raise ValueError('Use 118 to below 137 MHz.')
                     self.air_listen(hz,'Manual tuning')
                 except ValueError as exc: self.flash(str(exc))
-        elif k in ('g','w','l','r','u'):
+        elif k in ('a','c','g','w','l','r','u'):
             if self.air_busy: self.flash('A location lookup is already running.'); return
-            if k=='g':
+            if k=='a':
+                value=self.prompt('Airport IATA / ICAO code (e.g. YYZ or CYYZ)','')
+                if value is not None:
+                    try: self.air_lookup(airport_code=airband.normalize_airport_code(value))
+                    except ValueError as exc: self.flash(str(exc))
+            elif k=='c': self.geo_open()
+            elif k=='g':
                 self.air_lookup(use_gps=True,allow_wifi=self.air_wifi_consent())
             elif k=='w':
                 if self.air_wifi_consent(): self.air_lookup(wifi_only=True,allow_wifi=True)
@@ -948,7 +1028,7 @@ class App:
             self.header('SCAN BANDS','Select a ready-to-use frequency range.')
             for i,(name,lo,hi,step,mode) in enumerate(BANDS): self.put(7+i*2,3,f' {name:<18} {fmt(lo):>14} to {fmt(hi):<14} {mode}', 'select' if i==self.sel else 'white')
             self.hint('↑ ↓ Select   Enter Start scan   Esc Back')
-        else: {'home':self.home,'airband':self.air_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
+        else: {'home':self.home,'airband':self.air_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
         self.s.refresh()
 
     def key(self,k):
@@ -961,6 +1041,10 @@ class App:
         if k=='\x1b':
             if self.page=='radio' and self.fm_analyzer: self.fm_analyzer=False; return
             if self.page=='home': self.running=False
+            elif self.page=='airgeo':
+                if self.geo_path and not self.air_busy:
+                    self.geo_path.pop(); self.geo_filter=''; self.geo_rebuild()
+                else: self.page='airband'
             elif self.page=='favorites': self.page='radio'
             elif self.page=='bands': self.page='scan'
             elif self.page=='radio' and self.from_airband:
@@ -989,6 +1073,7 @@ class App:
             elif self.page=='favorites' and k=='d' and n:
                 del self.cfg['favorites'][self.sel]; self.sel=max(0,min(self.sel,n-2)); self.save(); self.flash('Station deleted.')
         elif self.page=='airband': self.air_key(k)
+        elif self.page=='airgeo': self.geo_key(k)
         elif self.page=='radio': self.radio_key(k)
         elif self.page=='scan': self.scan_key(k)
         elif self.page=='adsb':
