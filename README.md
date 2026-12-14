@@ -2,69 +2,66 @@
 
 # ROYAL SDR
 
-![Version](https://img.shields.io/badge/version-1.1--dev-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
+![Version](https://img.shields.io/badge/version-1.12.26.1-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 
 **One receiver. Five ways to explore the spectrum.**
 
-| Mode | Function |
-| --- | --- |
-| FM | Stereo broadcast audio, RDS/RBDS station and song text, favorites and audio controls |
-| AM | Broadcast AM on compatible hardware and VHF airband |
-| ADS-B | Local 1090 MHz aircraft tracking and airport-centered radar |
-| Scanner | Spectrum sweeps, peak detection and tune-to-signal |
-| Airband (testing) | Nearby civil airport voice channels, GPSD, Wi-Fi or manual location |
+ROYAL SDR is a black-and-gold, keyboard-driven Linux terminal application for USB RTL-SDR receivers. Receive-only, local processing, no account required.
 
+## Installation (recommended)
 
-
-A black-and-gold, keyboard-driven Linux terminal application for a USB RTL-SDR. Receive-only, local processing, no account required. Internet is needed for the first airport directory download and optional updates. One radio mode at a time. Python 3.8+ with curses. The optional IQ FM receiver uses NumPy/SciPy (available as APT packages); other modes do not need them.
-
-## Easy installer (Ubuntu / Linux Mint / Debian)
-
-Download and run the interactive installer in a terminal (as your normal user, not with sudo):
+The interactive installer is the primary installation and update method for Debian, Ubuntu and Linux Mint. Download the script from **main**, review it, and run it in a terminal as your normal user (not with sudo):
 
 ```bash
-curl -fL https://raw.githubusercontent.com/goddardYYZ/ROYAL-SDR/testing/install.sh -o royal-sdr-install.sh
+curl -fL https://raw.githubusercontent.com/goddardYYZ/ROYAL-SDR/main/install.sh -o royal-sdr-install.sh
 bash royal-sdr-install.sh
 ```
 
-If curl is unavailable, download [install.sh](https://github.com/goddardYYZ/ROYAL-SDR/blob/testing/install.sh) from GitHub instead and run it with Bash. Review the script before executing it.
+If curl is unavailable, download [install.sh](https://github.com/goddardYYZ/ROYAL-SDR/blob/main/install.sh) directly from GitHub.
 
-Choose **1** for stable (main) or **2** for experimental (testing). The installer installs core APT prerequisites, reuses an existing ADS-B decoder or installs dump1090-mutability when available, offers optional GPS/Wi-Fi packages and FM stereo/RDS decoder builds for testing, and creates a launcher in `~/.local/bin`. You can install both versions independently. It offers to launch the app or demo when finished. The installer is hosted on testing but can install either branch.
+1. Select **1 — Stable (main)** for version **1.12.26.1**, or **2 — Experimental (testing)** for development builds.
+2. Approve installation of the required APT packages. The script installs NumPy/SciPy for the IQ receiver when available, detects or offers an ADS-B decoder, and offers optional GPS, Wi-Fi, stereo and RDS support.
+3. Launch ROYAL SDR or demo mode from the installer when finished.
 
-| Version | Launch command |
+| Channel | Launch | Demo |
+| --- | --- | --- |
+| Stable (recommended) | `~/.local/bin/royal-sdr` | `~/.local/bin/royal-sdr --demo` |
+| Testing | `~/.local/bin/royal-sdr-testing` | `~/.local/bin/royal-sdr-testing --demo` |
+
+If `~/.local/bin` is on PATH, use the short command directly.
+
+### Updating an existing installation
+
+Download and run the installer again using the same commands above. Select the installed channel, then **3 — Update / repair installation**. Existing installations can also be launched directly from the installer without APT, sudo, internet or a Git pull. Updating main preserves the existing stable configuration; testing retains its own settings and cache. The installer keeps both managed checkouts independent and refuses to overwrite an unrelated or locally modified checkout.
+
+The installer requires Bash, APT, sudo and internet for installation or repair. It installs no third-party APT repositories, does not modify kernel drivers or shell settings, and does not forcibly stop existing services. Optional FM helper builds may fail on some distributions; basic mono reception remains available. GPS, Wi-Fi and ADS-B support depend on compatible hardware/software. See Troubleshooting for USB permissions and driver conflicts.
+
+## Features
+
+| Mode | Function |
 | --- | --- |
-| Stable | `~/.local/bin/royal-sdr` |
-| Testing | `~/.local/bin/royal-sdr-testing` |
+| FM | Stereo audio, RDS/RBDS, IQ receiver, adaptive stereo, live multiplex spectrum, gain optimization |
+| AM | Broadcast AM on compatible hardware and VHF airband |
+| ADS-B | Live local 1090 MHz aircraft table and airport-centered radar, altitude colors, callsigns and legend |
+| Scanner | Spectrum sweeps, peak detection and tune-to-signal |
+| Airband | Worldwide airport-code and geographic lookup, GPSD, Wi-Fi or manual location |
 
-Rerun the installer to launch or update either checkout. The main menu displays whether each version is installed in the installer's managed directory. Select an installed version to choose **Start ROYAL SDR** (default), **Start demo mode**, **Update / repair installation**, or **Exit**. Starting an installed version runs the local checkout directly without sudo, APT, a Git pull or an installation-time internet connection. Manually cloned copies outside the managed directories are not automatically detected. It refuses to overwrite an unrelated checkout or update a checkout with local changes. It does not change your shell configuration, forcibly stop existing services, add third-party APT repositories, or change kernel drivers. It asks before replacing an existing unmanaged launcher. Some distributions or architectures lack an ADS-B decoder package; the installer explicitly offers a limited installation in that case. A compatible RTL-enabled decoder, working audio server, dongle permissions and model-specific drivers may still need manual setup. If an existing decoder is not compatible with the app, see troubleshooting. The installer requires Bash, APT, sudo and an internet connection.
+Python 3.8+ with curses; optional NumPy/SciPy for IQ FM. One receiver mode at a time. Airport data are downloaded on first use and cached for offline lookup. Some advanced reception features remain experimental.
 
-## Manual installation (Ubuntu / Linux Mint)
+## Manual installation (alternative)
+
+The installer above is preferred, especially for stereo/RDS and ADS-B. For basic reception or development:
 
 ```bash
 sudo apt update
-sudo apt install git python3 rtl-sdr pulseaudio-utils dump1090-mutability
-git clone --branch testing --single-branch https://github.com/goddardYYZ/ROYAL-SDR.git royal-sdr-testing
-cd royal-sdr-testing
+sudo apt install git python3 rtl-sdr pulseaudio-utils python3-numpy python3-scipy
+git clone --branch main --single-branch https://github.com/goddardYYZ/ROYAL-SDR.git
+cd ROYAL-SDR
 python3 royal_sdr.py --demo
 python3 royal_sdr.py
 ```
 
-If prompted during decoder installation, do not enable automatic startup if you intend to use the dongle exclusively in this program. Ubuntu provides `dump1090-mutability` through Universe. If your distribution doesn't provide it, use a compatible `readsb` build with RTL-SDR support. Not every packaged readsb build includes RTL support. On Debian/other Linux distributions, package availability varies. FM, AM and scanner work without an ADS-B decoder. Audio uses paplay first, then aplay or SoX play if paplay is not installed. If PulseAudio/PipeWire-Pulse is not running, install and configure your preferred Linux audio backend; paplay is selected whenever installed.
-
-Optional: install a separate testing command (no root):
-
-```bash
-mkdir -p ~/.local/bin ~/.local/share/royal-sdr-testing
-install -m 644 royal_sdr.py airband.py fm_stereo.py fm_iq.py adsb_radar.py ~/.local/share/royal-sdr-testing/
-cat > ~/.local/bin/royal-sdr-testing <<'EOF'
-#!/bin/sh
-exec python3 "$HOME/.local/share/royal-sdr-testing/royal_sdr.py" "$@"
-EOF
-chmod +x ~/.local/bin/royal-sdr-testing
-~/.local/bin/royal-sdr-testing
-```
-
-If `~/.local/bin` is on PATH, use `royal-sdr-testing` directly. Try demo mode without hardware or installed receiver tools. Demo data are synthetic, and demo mode does not save settings.
+Install `dump1090-mutability` if available, or a compatible RTL-enabled readsb for ADS-B. Do not enable decoder autostart if you intend to use the dongle exclusively in ROYAL SDR. Audio uses paplay, aplay or SoX play. Optional stereo/RDS helpers are installed most easily using the recommended installer. Demo mode uses synthetic data, needs no receiver, and does not save settings.
 
 ## Controls
 
@@ -84,11 +81,11 @@ From the FM screen, press **T** to switch stereo/mono output without losing RDS 
 
 The enhanced receiver defaults to `rtl_sdr` at 2.4 MS/s and a streaming NumPy/SciPy channel filter and FM discriminator, yielding 192 kHz multiplex samples. The older `rtl_fm` multiplex path remains selectable. It uses [stereodemux](https://github.com/windytan/stereodemux) for 48 kHz stereo audio, and [redsea](https://github.com/windytan/redsea) for RDS/RBDS. Station name (PS), program type, RadioText and artist/title (RT+ where broadcast) are displayed. Text is received over the air, not from a streaming service. Stations may send only some fields or none; decoding can take time and needs a clean signal. Redsea uses partial output and BLER reporting; North American RBDS labels are selected with 75 microsecond de-emphasis. Changing stations clears old metadata. The legacy mono path has no RDS.
 
-To install the optional FM helpers, download the current installer from testing, select testing, then **Update / repair installation** if already installed. Accept the FM decoder build prompt. The installer uses distro compiler/development packages, builds upstream stereodemux master and redsea v1.0.1 without root, and copies the binaries into `${XDG_DATA_HOME:-~/.local/share}/royal-sdr/fm-tools/`. The IQ path requires NumPy/SciPy; the installer installs their distro packages when available. If a build fails, consult the upstream build instructions; legacy mono remains available if stereodemux is absent. Diagnostics reports helper availability. Actual stereo separation and live RDS reception have not yet been verified on physical hardware.
+To install the optional FM helpers, download the current installer from main, select your installed channel, then **Update / repair installation** if already installed. Accept the FM decoder build prompt. The installer uses distro compiler/development packages, builds upstream stereodemux master and redsea v1.0.1 without root, and copies the binaries into `${XDG_DATA_HOME:-~/.local/share}/royal-sdr/fm-tools/`. The IQ path requires NumPy/SciPy; the installer installs their distro packages when available. If a build fails, consult the upstream build instructions; legacy mono remains available if stereodemux is absent. Diagnostics reports helper availability. Actual stereo separation and live RDS reception have not yet been verified on physical hardware.
 
 ### IQ receiver and live FM analyzer (experimental)
 
-Run the updated testing installer and select Update / repair to install `python3-numpy python3-scipy` if needed. The IQ path tunes 250 kHz above the desired station to avoid center DC, translates digitally, filters the RF channel, and demodulates at 480 kHz before resampling the un-deemphasized multiplex to 192 kHz. The audio and RDS decoders receive the same multiplex, before audio low-pass and de-emphasis. The stereo and RDS helper binaries are still needed for their respective features.
+Run the updated installer and select Update / repair to install `python3-numpy python3-scipy` if needed. The IQ path tunes 250 kHz above the desired station to avoid center DC, translates digitally, filters the RF channel, and demodulates at 480 kHz before resampling the un-deemphasized multiplex to 192 kHz. The audio and RDS decoders receive the same multiplex, before audio low-pass and de-emphasis. The stereo and RDS helper binaries are still needed for their respective features.
 
 While listening to FM:
 
@@ -123,11 +120,11 @@ Optional USB GPS: install `gpsd gpsd-clients` (Debian/Ubuntu), connect a GNSS re
 
 The app scans local access-point BSSIDs using nmcli and sends up to 20 distinct globally administered access-point MAC addresses over HTTPS to [beaconDB](https://beacondb.net/). Signal percentages are used only to rank the access points. No SSIDs, passwords, or GPS coordinates are included in that request. The provider receives your IP address as part of the connection; see its [privacy notice](https://beacondb.net/privacy/). Wi-Fi lookup is opt-in per session, requires internet, and does not run continuously or submit training data. The app requests no IP/cell fallback and rejects explicitly marked fallback results and reported accuracy worse than 10 km. The display shows the provider's estimated accuracy; this is not a guaranteed error bound. Coverage varies and a Wi-Fi fix is not guaranteed. If unavailable, use manual location. Demo mode simulates both GPS and Wi-Fi without accessing hardware or the network.
 
-The first real lookup downloads the worldwide [OurAirports public-domain data](https://ourairports.com/data/) over HTTPS. The parsed directory is cached in `${XDG_CACHE_HOME:-~/.cache}/royal-sdr-testing/airband.json`; subsequent searches using manual coordinates, GPS, cached airport codes or cached geography work offline. Coordinates are not sent to the airport directory provider or saved to disk by Royal SDR; Wi-Fi positioning separately shares access-point identifiers as described above. The download host can see ordinary network metadata such as IP address. Demo mode uses synthetic channels without GPS, network or SDR hardware.
+The first real lookup downloads the worldwide [OurAirports public-domain data](https://ourairports.com/data/) over HTTPS. The parsed directory is cached in `${XDG_CACHE_HOME:-~/.cache}/royal-sdr/airband.json` (main) or `royal-sdr-testing/airband.json` under the same cache root (testing); subsequent searches using manual coordinates, GPS, cached airport codes or cached geography work offline. Coordinates are not sent to the airport directory provider or saved to disk by Royal SDR; Wi-Fi positioning separately shares access-point identifiers as described above. The download host can see ordinary network metadata such as IP address. Demo mode uses synthetic channels without GPS, network or SDR hardware.
 
 Only civil VHF voice entries from 118 MHz inclusive to 137 MHz exclusive are shown. Frequency values are used as supplied; 8.33 kHz channel-designator conversion is not implemented. Directory coverage and accuracy vary; airport distance is not reception range. Not an authoritative aviation source or suitable for navigation or safety-critical use. Observe local laws regarding reception and disclosure. The receiver is receive-only.
 
-This branch is experimental and keeps separate settings and a separate optional launcher so it does not overwrite the stable installation.
+Main and testing use separate launchers, settings and airport caches. Advanced reception features remain experimental in this release.
 
 ### Aircraft
 
@@ -161,13 +158,13 @@ B chooses FM broadcast, airband, weather, VHF amateur or UHF amateur. C enters c
 
 ### Settings
 
-Device index (default 0), gain, oscillator PPM correction, HF reception mode. Gain `auto` uses the backend default (ADS-B decoders often default to maximum gain). Settings and stations are stored at `${XDG_CONFIG_HOME:-~/.config}/royal-sdr-testing/settings.json`.
+Device index (default 0), gain, oscillator PPM correction, HF reception mode. Gain `auto` uses the backend default (ADS-B decoders often default to maximum gain). Settings and stations are stored at `${XDG_CONFIG_HOME:-~/.config}/royal-sdr/settings.json` (main) or `royal-sdr-testing/settings.json` under the same configuration root (testing).
 
 ## Hardware notes
 
 - RTL-SDR Blog V4: use V4-compatible drivers and Native HF mode. Some current Blog drivers also auto-switch V3 receivers to direct sampling in Native mode.
 - RTL-SDR Blog V3: if auto HF does not work, choose Direct for Q-branch audio with a version of `rtl_fm` supporting `-E direct2`. Explicit Q-branch HF scans are not supported by the stock `rtl_power` backend in this app; use Native with a compatible automatic HF driver for sweeps.
-- Many conventional RTL-SDR dongles cannot tune medium-wave AM broadcast without an external upconverter or suitable direct sampling hardware. External upconverter offsets are not automatically handled in v1.0. AM mode can still tune VHF airband on those sticks. Use a suitable HF antenna for broadcast AM.
+- Many conventional RTL-SDR dongles cannot tune medium-wave AM broadcast without an external upconverter or suitable direct sampling hardware. External upconverter offsets are not automatically handled in this release. AM mode can still tune VHF airband on those sticks. Use a suitable HF antenna for broadcast AM.
 - No bias tee is enabled by the app. No transmission, digital voice decoding, or recording in this version.
 
 ## Troubleshooting
@@ -181,7 +178,7 @@ Device index (default 0), gain, oscillator PPM correction, HF reception mode. Ga
 
 ## Validation
 
-Python compilation, frequency parsing, scanner CSV and peak detection, demo aircraft data, and interactive terminal navigation were tested. Real SDR hardware, antennas, desktop audio and decoder reception could not be tested in the development environment.
+Automated checks cover Python compilation, frequency parsing, scanner CSV and peak detection, airport lookup/cache migration, radar geometry and label placement, channel isolation, FM metadata and synthetic IQ processing. See GitHub Actions for actual test results. Full installer execution and live hardware reception remain unverified in the development environment.
 
 ## Contributing
 
