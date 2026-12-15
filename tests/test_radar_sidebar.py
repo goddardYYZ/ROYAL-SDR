@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import adsb_radar
+import aircraft_info
 from royal_sdr import App, DEFAULTS
 
 
@@ -16,6 +17,7 @@ class RadarSidebarTests(unittest.TestCase):
         app.radar_view=True; app.radar_pending=False
         app.radar_center=(43.68,-79.63); app.radar_range=50; app.radar_label="CYYZ"
         app.radar_selected=None; app.colors={}
+        app.air_info=aircraft_info.Enrichment()
         app.radar_history=Mock()
         app.radar_history.points.return_value=[]
         app.radar_snapshot=lambda:adsb_radar.recent_aircraft([
@@ -26,7 +28,7 @@ class RadarSidebarTests(unittest.TestCase):
         self.assertEqual(app.radar_selected,"b")
         self.assertFalse(app.radar_history.points.called)
         sidebar=[call.args[2] for call in app.put.call_args_list
-                 if call.args[1]==3 and 10<=call.args[0]<=15]
+                 if call.args[1]==3 and call.args[0] in (10,12,14)]
         self.assertEqual([line.split()[0] for line in sidebar],["BBB","CCC","AAA"])
         self.assertTrue(sidebar[0].endswith("-"))
         self.assertTrue(sidebar[2].endswith("+"))
