@@ -80,7 +80,7 @@ def sidebar_window(total,index,capacity):
 
 def map_bounds(width,aircraft_list,legend):
     """Reserve independent sidebars at all supported widths (78+ columns)."""
-    return (26 if aircraft_list else 3,width-27 if legend else width-4)
+    return (min(42,26+max(0,width-90)//2) if aircraft_list else 3,width-27 if legend else width-4)
 
 
 def plot_cell(distance,bearing,radius,rx,ry):
