@@ -175,6 +175,17 @@ if ! has gpsd || ! has cgps; then
         fi
     fi
 
+if [[ $branch == testing ]]; then
+    if ! python3 -c 'import skyfield, sgp4.omm' >/dev/null 2>&1; then
+        if ask 'Install optional Skyfield orbital tracking for Satellites?'; then
+            if ! sudo apt-get install -y python3-skyfield; then
+                warn 'Skyfield unavailable; satellite reception/recording still works. See README.'
+                partial=1
+            fi
+        fi
+    fi
+fi
+
 printf '\n[2/4] Downloading ROYAL SDR (%s)...\n' "$branch"
 mkdir -p "$base"
 if [[ -d "$target/.git" ]]; then
@@ -186,6 +197,9 @@ fi
 for module in airband fm_stereo fm_iq adsb_radar release_info; do
     [[ -f "$target/$module.py" ]] || die "Missing application module: $module"
 done
+if [[ $branch == testing ]]; then
+    [[ -f "$target/satellites.py" ]] || die 'Missing satellite module.'
+fi
 
 printf '\n[3/4] Checking installation...\n'
 python3 -c 'import sys, curses; assert sys.version_info >= (3, 8), "Python 3.8 or newer required"'
