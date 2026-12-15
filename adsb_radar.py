@@ -1,5 +1,6 @@
 """Local ADS-B radar geometry; no network or receiver dependencies."""
 import math
+from collections import OrderedDict, deque
 
 RANGES = (10, 25, 50, 100, 200)
 EARTH_KM = 6371.0088
@@ -131,3 +132,115 @@ def label_positions(points, reserved, bounds):
         occupied.update(cells)
         placed.append((start,row,label,color))
     return placed
+
+
+# In-memory, observed position history. Nothing is persisted or predicted.
+TRAIL_SECONDS = 600
+TRAIL_INTERVAL = 3
+TRAIL_MAX_POINTS = 201
+TRAIL_MAX_AIRCRAFT = 256
+TRAIL_MAX_GAP = 60
+
+
+class TrailHistory:
+    def __init__(self, seconds=TRAIL_SECONDS, interval=TRAIL_INTERVAL,
+                 max_points=TRAIL_MAX_POINTS, max_aircraft=TRAIL_MAX_AIRCRAFT):
+        self.seconds=seconds
+        self.interval=interval
+        self.max_points=max_points
+        self.max_aircraft=max_aircraft
+        self.tracks=OrderedDict()
+
+    def clear(self):
+        self.tracks.clear()
+
+    def prune(self, now):
+        cutoff=now-self.seconds
+        for ident,points in list(self.tracks.items()):
+            while points and points[0][0]<cutoff:
+                points.popleft()
+            if not points:
+                del self.tracks[ident]
+
+    def update(self, aircraft, now, snapshot_age=0):
+        """Add sampled reported coordinates using a monotonic observation clock."""
+        self.prune(now)
+        if not 0<=snapshot_age<60:
+            return
+        for a in aircraft:
+            if not isinstance(a,dict) or not a.get("hex"):
+                continue
+            ident=str(a["hex"]).lower()
+            age=number(a.get("seen_pos",a.get("seen")))
+            if age is None or age<0 or age+snapshot_age>=60:
+                continue
+            try:
+                lat,lon=position(a.get("lat"),a.get("lon"))
+            except (ValueError,TypeError,OverflowError):
+                continue
+            stamp=now-snapshot_age-age
+            points=self.tracks.get(ident)
+            if points:
+                last=points[-1]
+                if stamp-last[0]<self.interval or (lat,lon)==last[1:3]:
+                    continue
+            else:
+                if len(self.tracks)>=self.max_aircraft:
+                    self.tracks.popitem(last=False)
+                points=deque(maxlen=self.max_points)
+                self.tracks[ident]=points
+            points.append((stamp,lat,lon,altitude_color(a)))
+            self.tracks.move_to_end(ident)
+
+    def points(self, ident):
+        return tuple(self.tracks.get(str(ident).lower(),()))
+
+
+def line_cells(start,end):
+    """Rasterize a short segment on the terminal grid."""
+    x,y=start
+    dx,dy=end[0]-x,end[1]-y
+    steps=max(abs(dx),abs(dy))
+    if not steps:
+        return [start]
+    return [(round(x+dx*i/steps),round(y+dy*i/steps)) for i in range(steps+1)]
+
+
+def trail_cells(points, center, radius, rx, ry):
+    """Reproject geographic observations; do not bridge missing or implausible fixes.
+
+    Points outside the circle break a segment rather than drawing through
+    the visible area. Connecting lines are illustrative, not exact routes.
+    """
+    result={}
+    previous=None
+    for stamp,lat,lon,color in points:
+        dist,bearing=relative(center,(lat,lon))
+        if dist>radius:
+            previous=None
+            continue
+        cell=plot_cell(dist,bearing,radius,rx,ry)
+        if previous is not None:
+            old_stamp,old_lat,old_lon,old_cell=previous
+            gap=stamp-old_stamp
+            travel,_=relative((old_lat,old_lon),(lat,lon))
+            # Reject jumps above 1 km/s, and never join long reception gaps.
+            if 0<gap<=TRAIL_MAX_GAP and travel<=gap:
+                for x,y in line_cells(old_cell,cell):
+                    if (x/rx)**2+(y/ry)**2<=1.000001:
+                        result[x,y]=color
+        result[cell]=color
+        previous=(stamp,lat,lon,cell)
+    return result
+
+
+def destination(center, bearing, distance):
+    """Great-circle destination, used only for synthetic demo motion."""
+    lat,lon=map(math.radians,position(*center))
+    angle=distance/EARTH_KM
+    direction=math.radians(bearing)
+    new_lat=math.asin(max(-1,min(1,math.sin(lat)*math.cos(angle)+
+        math.cos(lat)*math.sin(angle)*math.cos(direction))))
+    new_lon=lon+math.atan2(math.sin(direction)*math.sin(angle)*math.cos(lat),
+        math.cos(angle)-math.sin(lat)*math.sin(new_lat))
+    return math.degrees(new_lat),(math.degrees(new_lon)+180)%360-180
