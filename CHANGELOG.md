@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Remove redundant Flight column from the ADS-B table. Sort signals under 10 seconds by selected-airport distance or altitude without a center; retain age ordering for older signals and unchanged refresh speed.
+
 - Restore all original ADS-B table telemetry and message count alongside enriched aircraft data, using a responsive one- or two-line layout.
 
 - Add aircraft information page, offline aircraft/airline database and opt-in HexDB enrichment; display flight ID, airline, type and estimated route in both ADS-B lists.
