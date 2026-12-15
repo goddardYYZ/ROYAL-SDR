@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased (testing)
+## Unreleased (kitty-main)
+
+- Split from legacy testing into the independent Kitty build with its own launcher and storage namespace.
 
 - Add an off-by-default bottom-right native Kitty aircraft preview in ADS-B table and radar views, with adaptive layout, debounced selected-aircraft lookup, attribution and shared full-photo viewer (F).
 
