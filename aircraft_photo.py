@@ -148,6 +148,26 @@ def terminal_mode(env=None):
     return None
 
 
+
+def preview_region(height,width,radar=False,legend=False,aircraft_list=False):
+    """Bottom-right panel (title/source/credit + image rows), or None.
+
+    The table keeps its full-width columns; the radar reserves a right sidebar.
+    Nothing occupies the footer or the legend. Tiny terminals keep their old layout.
+    """
+    if width<78 or height<30: return None
+    cols=min(42,max(28,width//3))
+    x=width-cols-3
+    bottom=height-7 if radar else height-5
+    # Radar legend occupies rows 8 through 17; leave a separator row.
+    earliest=19 if radar and legend else 9 if radar else 16
+    if radar and aircraft_list:
+        left=min(42,26+max(0,width-90)//2)
+        if x-3-left<20: return None
+    rows=min(10,bottom-earliest-3)
+    if rows<5: return None
+    return (bottom-rows-3,x,cols,rows)
+
 def cell_pixels(fd=1):
     try:
         import fcntl,termios
