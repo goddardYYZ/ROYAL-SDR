@@ -168,6 +168,37 @@ class AirbandTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 airband.wifi_fix()
 
+    def test_wifi_diagnostics(self):
+        from types import SimpleNamespace
+        from urllib.error import HTTPError, URLError
+        scan = SimpleNamespace(stdout="00:11:22:33:44:55:90\n10:11:22:33:44:55:60\n")
+        with patch("airband.shutil.which", return_value="/usr/bin/nmcli"), \
+             patch("airband.subprocess.run", return_value=scan), \
+             patch("airband.urlopen") as open_url:
+            for status, message in [(404, "No beaconDB match for 2 APs"),
+                                    (400, "rejected request"), (429, "rate limit"),
+                                    (503, "server error")]:
+                open_url.side_effect = HTTPError(airband.WIFI_URL, status, "error", {}, None)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    airband.wifi_fix()
+            open_url.side_effect = URLError(TimeoutError("timeout"))
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                airband.wifi_fix()
+            open_url.side_effect = URLError("dns")
+            with self.assertRaisesRegex(RuntimeError, "connection failed"):
+                airband.wifi_fix()
+            open_url.side_effect = None
+            response = open_url.return_value.__enter__.return_value
+            for payload, message in [
+                (b"not json", "invalid JSON"),
+                (b"[]", "invalid JSON"),
+                (b"{}", "invalid or missing"),
+                (b'{"location":{"lat":43.6,"lng":-79.6},"accuracy":25000}', "too coarse"),
+                (b'{"fallback":"ipf"}', "not a Wi-Fi fix")]:
+                response.read.return_value = payload
+                with self.assertRaisesRegex(RuntimeError, message):
+                    airband.wifi_fix()
+
     def test_wifi_no_networks_no_request(self):
         from types import SimpleNamespace
         with patch("airband.shutil.which", return_value="/usr/bin/nmcli"), \
