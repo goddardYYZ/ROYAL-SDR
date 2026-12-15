@@ -74,6 +74,17 @@ def recent_aircraft(aircraft):
 FRESH_SIGNAL_SECONDS = 10
 
 
+def airport_distance(a,center):
+    """Horizontal great-circle distance from a recent reported position, in km."""
+    if center is None: return None
+    age=number(a.get('seen_pos',a.get('seen',a.get('signal_age'))))
+    if age is None or not 0<=age<60: return None
+    try:
+        return relative(center,(a.get('lat'),a.get('lon')))[0]
+    except (ValueError,TypeError,OverflowError):
+        return None
+
+
 def priority_aircraft(rows, center=None):
     """Fresh signals by distance (or altitude); older signals by message age.
 
@@ -82,13 +93,8 @@ def priority_aircraft(rows, center=None):
     """
     def metric(a):
         if center is not None:
-            age=number(a.get("seen_pos",a.get("seen")))
-            if age is None or not 0<=age<60:
-                return math.inf
-            try:
-                return relative(center,(a.get("lat"),a.get("lon")))[0]
-            except (ValueError,TypeError,OverflowError):
-                return math.inf
+            distance=airport_distance(a,center)
+            return distance if distance is not None else math.inf
         for field in ("alt_baro","altitude"):
             raw=a.get(field)
             if isinstance(raw,str) and raw.strip().lower()=="ground":
@@ -114,18 +120,21 @@ def sidebar_window(total,index,capacity):
     return start,min(total,start+capacity)
 
 
-def table_columns(width):
+def table_columns(width,show_distance=False):
     """Fit all identity and telemetry fields, using two lines on narrow screens."""
     telemetry=(("ALT(ft)",7),("SPD(kt)",7),("TRACK",5),("LAT",8),("LON",9),("AGE",6))
     identity=(("ICAO",7),("CALLSIGN",8),("AIRLINE",24),("TYPE",5),("ROUTE",9))
-    if width>=100:
-        airline_width=min(40,width-85)
+    if show_distance:
+        telemetry=(("DIST(km)",8),)+telemetry
+    extra=9 if show_distance else 0
+    if width>=100+extra:
+        airline_width=min(40,width-85-extra)
         identity=(("ICAO",7),("CALLSIGN",8),("AIRLINE",airline_width),("TYPE",5),("ROUTE",9))
         return (identity+telemetry,)
     return (identity,telemetry)
 
 
-def table_values(a,details):
+def table_values(a,details,center=None):
     def field(*keys):
         for k in keys:
             if a.get(k) is not None:
@@ -135,17 +144,21 @@ def table_values(a,details):
         value=number(a.get(k))
         return f"{value:.3f}" if value is not None else "-"
     age=number(a.get("signal_age",a.get("seen")))
-    return {"ICAO":field("hex"),"CALLSIGN":callsign(a),
+    values={"ICAO":field("hex"),"CALLSIGN":callsign(a),
             "AIRLINE":details.get("airline") or "-",
             "TYPE":details.get("type_code") or "-","ROUTE":details.get("route") or "-",
             "ALT(ft)":field("alt_baro","altitude"),"SPD(kt)":field("gs","speed"),
             "TRACK":field("track"),"LAT":coord("lat"),"LON":coord("lon"),
             "AGE":f"{age:.1f}s" if age is not None else "?"}
+    if center is not None:
+        distance=airport_distance(a,center)
+        values["DIST(km)"]=f"{distance:.1f}" if distance is not None else "-"
+    return values
 
 
 def table_line(columns,values=None):
     """Bound each field independently so long values cannot hide other columns."""
-    numeric={"ALT(ft)","SPD(kt)","TRACK","LAT","LON","AGE"}
+    numeric={"DIST(km)","ALT(ft)","SPD(kt)","TRACK","LAT","LON","AGE"}
     parts=[]
     for label,width in columns:
         value=label if values is None else str(values.get(label,"-"))
