@@ -56,16 +56,21 @@ else
     printf 'ROYAL / SDR\n'
 fi
 printf 'Interactive installer / launcher\n\n'
-printf '1) Stable (main)          [%s]\n' "$(status main)"
-printf '2) Experimental (testing) [%s]\n' "$(status testing)"
-printf '3) Exit\n\n'
+printf '1) GNOME / native stable (main)          [%s]\n' "$(status main)"
+printf '2) GNOME / native testing (main-testing) [%s]\n' "$(status main-testing)"
+printf '3) Kitty build (kitty-main)              [%s]\n' "$(status kitty-main)"
+printf '4) Exit\n\n'
+if installed testing; then
+    printf 'Legacy testing checkout detected. It is preserved; select Kitty to install the new branch separately.\n\n'
+fi
 while true; do
     read -r -p 'Select version [1]: ' choice
     case "${choice:-1}" in
         1|main) branch=main; launcher=royal-sdr; break ;;
-        2|testing) branch=testing; launcher=royal-sdr-testing; break ;;
-        3|q|Q) exit 0 ;;
-        *) printf 'Choose 1, 2 or 3.\n' ;;
+        2|main-testing) branch=main-testing; launcher=royal-sdr-main-testing; break ;;
+        3|kitty-main) branch=kitty-main; launcher=royal-sdr-kitty; break ;;
+        4|q|Q) exit 0 ;;
+        *) printf 'Choose 1, 2, 3 or 4.\n' ;;
     esac
 done
 target="$base/$branch"
@@ -85,7 +90,11 @@ if installed "$branch"; then
                 export ROYAL_SDR_CHANNEL="$branch"
                 args=()
                 if [[ ${action:-1} == 2 ]]; then args+=(--demo); fi
-                if [[ $branch == testing && -f "$target/launch.sh" ]]; then
+                if [[ $branch == kitty-main ]]; then
+                    if [[ ! -f "$target/launch.sh" ]]; then
+                        warn 'Kitty launcher missing. Choose 3 to repair the installation.'
+                        continue
+                    fi
                     exec bash "$target/launch.sh" "${args[@]}"
                 fi
                 exec python3 "$target/royal_sdr.py" "${args[@]}"
@@ -176,7 +185,7 @@ if ! has gpsd || ! has cgps; then
         fi
     fi
 
-if [[ $branch == testing ]]; then
+if [[ $branch == kitty-main ]]; then
     if ! has kitty; then
         printf '\nInstalling Kitty for ROYAL SDR native graphics...\n'
         if ! sudo apt-get install -y kitty; then
@@ -213,13 +222,13 @@ fi
 for module in airband fm_stereo fm_iq adsb_radar release_info; do
     [[ -f "$target/$module.py" ]] || die "Missing application module: $module"
 done
-if [[ $branch == testing ]]; then
+if [[ $branch == kitty-main ]]; then
     for module in satellites sat_doppler sat_sstv; do
         [[ -f "$target/$module.py" ]] || die "Missing satellite module: $module"
     done
 fi
 
-if [[ $branch == testing ]]; then
+if [[ $branch == kitty-main ]]; then
     [[ -f "$target/aircraft_info.py" && -f "$target/aircraft_photo.py" ]] || die 'Missing aircraft information/photo module.'
     [[ -f "$target/launch.sh" ]] || die 'Missing Kitty-aware launch script.'
     bash -n "$target/launch.sh"
@@ -249,7 +258,7 @@ trap 'rm -f -- "$tmp"' EXIT
 {
     printf '#!/usr/bin/env bash\n%s\n' "$managed"
     printf 'export ROYAL_SDR_CHANNEL=%q\n' "$branch"
-    if [[ $branch == testing ]]; then
+    if [[ $branch == kitty-main ]]; then
         printf 'exec bash %q "$@"\n' "$target/launch.sh"
     else
         printf 'exec python3 %q "$@"\n' "$target/royal_sdr.py"
