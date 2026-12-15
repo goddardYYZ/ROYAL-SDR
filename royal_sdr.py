@@ -1083,6 +1083,17 @@ class App:
             start=rise.strftime('%d %H:%M') if rise else 'in progress'
             self.put(13+i,3,f'{start:>11}  peak {peak:%H:%M}  end {end:%H:%M}  max {el:.0f}°','white')
         if not passes: self.put(13,3,'No predicted passes loaded' if not self.sat_orbit else 'No remaining passes; U recalculates','muted')
+        # Optional compact sky view; never crowd the text in narrow terminals.
+        if w>=110 and h>=28 and p:
+            rx,ry=12,6; cx=w-17; cy=13
+            for (x,y),mark in adsb_radar.ring_cells(rx,ry).items():
+                self.put(cy+y,cx+x,mark,'muted')
+            for x,y,mark in ((0,-ry,'N'),(0,ry,'S'),(-rx,0,'W'),(rx,0,'E'),(0,0,'+')):
+                self.put(cy+y,cx+x,mark,'gold')
+            cell=satellites.sky_cell(p[0],p[1],rx,ry)
+            if cell is not None:
+                self.put(cy+cell[1],cx+cell[0],'●','green',True)
+            self.put(cy+ry+1,cx-rx,'Horizon / zenith +','muted')
         status=self.sat_status
         if self.sat_record:
             seconds=max(0,int(self.sat_record['deadline']-time.monotonic()))
