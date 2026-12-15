@@ -12,6 +12,7 @@ import queue
 import airband
 import adsb_radar
 import aircraft_info
+import aircraft_photo
 import satellites
 import sat_doppler
 import sat_sstv
@@ -416,6 +417,9 @@ class App:
         self.sat_position=None; self.sat_tick=0; self.sat_record=None; self.sat_last=None; self.sat_decode=None
         self.sat_schedule=None; self.sat_control=None; self.sat_decode_kind=''; self.sat_gallery=[]; self.sat_gallery_sel=0
         self.air_info=aircraft_info.Enrichment(); self.air_info_online=False; self.air_info_queue=queue.Queue(); self.air_info_db_busy=False; self.air_info_tick=0; self.air_info_current=None; self.air_info_live=False; self.radar_messages=None
+        self.photo_queue=queue.Queue(); self.photo_pending=False; self.photo_token=0; self.photo_backoff={}; self.photo_next=0
+        self.photo_current=None; self.photo_result=None; self.photo_status=''; self.photo_frame=None; self.photo_painted=None
+        self.photo_mode=aircraft_photo.terminal_mode(); self.photo_consent=False; self.photo_hex=False; self.photo_return='adsb'
         self.colors={}; self.setup()
 
     def setup(self):
@@ -954,7 +958,7 @@ class App:
                          adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
         if not aircraft: self.put(first,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
         self.put(h-5,3,'Routes are database estimates | N online U database','muted')
-        self.hint('M Radar  I Info  ↑↓ Select  A Code  C Browse  R Restart  Esc Home')
+        self.hint('M Radar  I Info  B Photo  ↑↓ Select  A Code  C Browse  R Restart')
 
     def air_info_toggle(self):
         if self.demo:
@@ -1067,10 +1071,11 @@ class App:
                 self.put(18,3,f'From center: {distance:.1f} km / {bearing:.0f}° | Category {rf("category")}','muted')
             except (ValueError,TypeError,OverflowError): pass
         self.put(h-5,3,'~ inferred flight ID | '+('O Photo / '+(d.get('photographer') or 'credit on provider page') if d.get('photo') else 'Photo unavailable')+(' | DB updating' if self.air_info_db_busy else ''),'muted')
-        self.hint('N Online  U Download database  O Photo  R Refresh telemetry  Esc Back')
+        self.hint('B Native photo  N Online  U Database  O Link  R Refresh  Esc Back')
 
     def air_info_key(self,k):
-        if k=='n': self.air_info_toggle()
+        if k=='b': self.photo_open()
+        elif k=='n': self.air_info_toggle()
         elif k=='u': self.air_info_download()
         elif k=='r': self.air_info_tick=0
         elif k=='o':
@@ -1079,6 +1084,150 @@ class App:
             if not photo or not shutil.which('xdg-open'): self.flash('No photo link or desktop browser available.'); return
             try: subprocess.Popen(['xdg-open',photo],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
             except OSError as exc: self.flash(str(exc))
+
+    def photo_choose_provider(self):
+        key=os.environ.get('HEXDB_API_KEY')
+        if self.air_info_online:
+            self.photo_consent=True; self.photo_hex=True; return True
+        label=('Photo: YES=both with HexDB key, PLANES=Planespotters only' if key else
+               'Photo: PRIVATE=both (HexDB hobby), PLANES=Planespotters only')
+        answer=self.prompt(label,'')
+        if answer is None: return False
+        answer=answer.upper()
+        if answer not in ('PLANES','YES' if key else 'PRIVATE'):
+            self.flash('Photo lookup not enabled.'); return False
+        self.photo_consent=True; self.photo_hex=answer!='PLANES'; return True
+
+    def photo_open(self):
+        if self.page=='airinfo':
+            a=self.air_info_current
+        else:
+            rows=self.radar_snapshot()
+            if self.radar_view and not self.cfg['radar_aircraft_list']:
+                rows=adsb_radar.priority_aircraft(self.radar_rows(rows),self.radar_center)
+            a=rows[adsb_radar.selected_index(rows,self.radar_selected)] if rows else None
+        if not a or not aircraft_info.hex_id(a.get('hex')):
+            self.flash('No aircraft with a valid ICAO hex selected.'); return
+        if not self.demo and not self.photo_consent and not self.photo_choose_provider(): return
+        self.photo_return=self.page; self.photo_current=dict(a); self.photo_result=None
+        self.photo_frame=None; self.page='airphoto'
+        if self.demo:
+            self.photo_status='Demo: no external aircraft photos fetched'; return
+        self.photo_fetch()
+
+    def photo_fetch(self):
+        if self.demo: return
+        if not aircraft_photo.available():
+            self.photo_status='Install python3-pil using installer update/repair'; return
+        if self.photo_pending:
+            self.photo_status='Previous photo request finishing; R retries'; return
+        tick=time.monotonic()
+        if tick<self.photo_next:
+            self.photo_status='Photo request cooldown; R retries after 3 seconds'; return
+        self.photo_token+=1; token=self.photo_token
+        ident=aircraft_info.hex_id(self.photo_current.get('hex'))
+        if not ident: return
+        self.photo_pending=True; self.photo_next=tick+3
+        self.photo_status='Looking up Planespotters photo / optional HexDB fallback...'
+        self.photo_result=None
+        allow_hex=self.photo_hex
+        key=os.environ.get('HEXDB_API_KEY')
+        skip_planes=tick<self.photo_backoff.get('Planespotters',0)
+        skip_hex=tick<max(self.photo_backoff.get('HexDB',0),self.air_info.next_request if not self.air_info.pending else tick+1)
+        def worker():
+            try:
+                result,status,backoff=aircraft_photo.lookup(ident,allow_hex,key,skip_planes=skip_planes,skip_hex=skip_hex)
+            except Exception as exc:
+                result,status,backoff=None,'Photo lookup failed: '+type(exc).__name__,{}
+            self.photo_queue.put((token,result,status,backoff))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def photo_update(self):
+        while True:
+            try: token,result,status,backoff=self.photo_queue.get_nowait()
+            except queue.Empty: return
+            self.photo_pending=False
+            tick=time.monotonic()
+            for provider,seconds in backoff.items():
+                self.photo_backoff[provider]=max(self.photo_backoff.get(provider,0),tick+seconds)
+                if provider=='HexDB': self.air_info.next_request=max(self.air_info.next_request,tick+seconds)
+            if token==self.photo_token and self.page=='airphoto':
+                self.photo_result=result; self.photo_status=status
+
+    def photo_clear(self):
+        if self.photo_painted:
+            if self.photo_painted=='kitty': aircraft_photo.write(aircraft_photo.delete_kitty())
+            else: aircraft_photo.write(b'\x1b[2J')
+            self.photo_painted=None
+            self.s.clearok(True)
+        self.photo_frame=None
+
+    def photo_close(self):
+        self.photo_clear(); self.photo_token+=1
+        self.photo_result=None; self.photo_current=None
+        self.page=self.photo_return
+
+    def photo_page(self):
+        h,w=self.s.getmaxyx()
+        a=self.photo_current or {}; result=self.photo_result
+        signature=(h,w,self.photo_status,id(result),self.photo_mode,self.b.error,self.b.mode)
+        if signature==self.photo_frame: return
+        self.photo_clear()
+        self.s.erase(); self.s.clearok(True)
+        self.header('AIRCRAFT / PHOTO','Native terminal pixels | Selected aircraft only')
+        self.put(6,3,f'{adsb_radar.callsign(a)} | ICAO {a.get("hex","-")} | '+(self.photo_mode or 'No native protocol detected'),'gold',True)
+        self.put(7,3,self.photo_status,'muted')
+        if result:
+            self.put(8,3,result['source']+' | © '+result['credit']+' | O Original','gold')
+        else:
+            self.put(10,3,'No photo to display.','muted')
+        if not self.photo_mode:
+            self.put(10,3,'Native graphics not detected. Y selects Kitty/Sixel; O opens the original.','muted')
+        self.put(h-5,3,'HexDB fallback '+('ON' if self.photo_hex else 'OFF')+' | Images are not saved to disk','muted')
+        self.hint('O Original photo  Y Protocol  N Fallback  R Retry  B/Esc Back')
+        self.s.refresh()
+        self.photo_frame=signature
+        if result and self.photo_mode:
+            try:
+                cell=aircraft_photo.cell_pixels()
+                cols=max(1,min(w-6,100)); rows=max(1,h-15)
+                payload=aircraft_photo.render(result['image'],self.photo_mode,cols,rows,cell)
+                cursor=self.s.getyx()
+                aircraft_photo.write(aircraft_photo.position_bytes(payload,9,3,cursor))
+                self.photo_painted=self.photo_mode
+            except (OSError,ValueError,ImportError) as exc:
+                self.photo_status='Native rendering failed: '+type(exc).__name__
+                self.photo_result=None; self.photo_frame=None
+
+    def photo_key(self,k):
+        if k=='b': self.photo_close()
+        elif k=='r':
+            self.photo_clear(); self.photo_fetch()
+        elif k=='n':
+            if self.photo_hex:
+                self.photo_hex=False
+            elif self.air_info_online: self.photo_hex=True
+            else:
+                self.photo_clear()
+                key=os.environ.get('HEXDB_API_KEY')
+                value=self.prompt('HexDB fallback: type YES with key' if key else 'HexDB private hobby use only: type PRIVATE','')
+                if value is not None and value.upper()==('YES' if key else 'PRIVATE'): self.photo_hex=True
+            self.photo_frame=None
+            if self.photo_hex and self.photo_result is None: self.photo_fetch()
+        elif k=='y':
+            self.photo_clear()
+            value=self.prompt('Native protocol: auto, kitty, sixel, off (only force if supported)','auto')
+            if value is not None:
+                value=value.lower()
+                if value=='auto': self.photo_mode=aircraft_photo.terminal_mode()
+                elif value in ('kitty','sixel'): self.photo_mode=value
+                elif value=='off': self.photo_mode=None
+            self.photo_frame=None
+        elif k=='o':
+            if not self.photo_result or not shutil.which('xdg-open'):
+                self.photo_status='No original link or desktop browser available'; return
+            try: subprocess.Popen(['xdg-open',self.photo_result['link']],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+            except OSError as exc: self.photo_status='Cannot open photo: '+str(exc)
 
     def sat_load(self):
         self.sat_token+=1; token=self.sat_token
@@ -1594,11 +1743,12 @@ class App:
             self.put(h-7,3,'No recent aircraft positions within this range.','muted')
             self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
         self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | T List | L Callsigns | V Legend | P Trail | E Logs','muted')
-        self.hint('M Table I Info N Online A Code C Browse +/- Zoom ↑↓ Select Z Reset R Restart')
+        self.hint('M Table I Info B Photo A Code C Browse +/- Zoom ↑↓ Select R Restart')
 
     def adsb_key(self,k):
         if k=='m': self.radar_view=not self.radar_view
         elif k=='i': self.air_info_open()
+        elif k=='b': self.photo_open()
         elif k=='n': self.air_info_toggle()
         elif k=='u': self.air_info_download()
         elif k=='a':
@@ -1766,7 +1916,11 @@ class App:
         self.hint('↑ ↓ Scroll   Esc Back')
 
     def draw(self):
-        self.s.erase(); h,w=self.s.getmaxyx()
+        h,w=self.s.getmaxyx()
+        if self.page=='airphoto' and h>=24 and w>=78:
+            self.photo_page(); return
+        if self.photo_painted: self.photo_clear()
+        self.s.erase()
         if h<24 or w<78:
             self.put(1,1,'Resize terminal to at least 78 × 24.','gold'); self.put(3,1,'Q quit'); self.s.refresh(); return
         if self.page=='bands':
@@ -1790,6 +1944,7 @@ class App:
                 if self.geo_path and not self.air_busy:
                     self.geo_path.pop(); self.geo_filter=''; self.geo_rebuild()
                 else: self.page=self.geo_return
+            elif self.page=='airphoto': self.photo_close()
             elif self.page=='airinfo': self.page='adsb'
             elif self.page=='adsb' and self.radar_view:
                 self.radar_view=False
@@ -1829,6 +1984,7 @@ class App:
         elif self.page=='scan': self.scan_key(k)
         elif self.page=='adsb': self.adsb_key(k)
         elif self.page=='airinfo': self.air_info_key(k)
+        elif self.page=='airphoto': self.photo_key(k)
         elif self.page=='diag' and k=='t': self.log_return='diag'; self.test()
         elif self.page=='logs':
             if k==curses.KEY_UP: self.offset=max(0,self.offset-1)
@@ -1839,7 +1995,7 @@ class App:
             while self.running:
                 self.b.check()
                 self.b.update_metrics(); self.gain_update()
-                self.update_radar_history(); self.sat_update(); self.air_info_update()
+                self.update_radar_history(); self.sat_update(); self.air_info_update(); self.photo_update()
                 self.air_update()
                 if self.next_tune and time.monotonic()>=self.next_tune: self.tune(self.radio_mode,self.hz)
                 if self.b.mode=='scan': self.scan_update()
@@ -1854,7 +2010,8 @@ class App:
             try:
                 if self.sat_record: self.sat_finish()
             finally:
-                self.air_info.local.close(); self.b.close()
+                try: self.photo_clear()
+                finally: self.air_info.local.close(); self.b.close()
 
 
 def main():
