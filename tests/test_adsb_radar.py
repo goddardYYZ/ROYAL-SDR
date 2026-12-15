@@ -57,6 +57,27 @@ class RadarTests(unittest.TestCase):
                     if aircraft_list: self.assertGreater(left,24)
                     if legend: self.assertLess(right,width-26)
 
+    def test_priority_aircraft_fresh_distance_and_altitude(self):
+        rows=radar.recent_aircraft([
+            dict(hex="near",seen=9.9,lat=0,lon=.01,alt_baro=5000),
+            dict(hex="far",seen=.1,lat=0,lon=.2,alt_baro=1000),
+            dict(hex="ground",seen=4,lat=0,lon=.1,alt_baro="ground"),
+            dict(hex="unknown",seen=.01),
+            dict(hex="stale_pos",seen=2,seen_pos=61,lat=0,lon=0,altitude=3000),
+            dict(hex="old_near",seen=10,lat=0,lon=0,alt_baro=0),
+            dict(hex="old_far",seen=20,lat=0,lon=.3,alt_baro=0),
+            dict(hex="unknown_age",alt_baro=0)])
+        ids=lambda aircraft:[a["hex"] for a in aircraft]
+        self.assertEqual(ids(radar.priority_aircraft(rows,(0,0))),
+                         ["near","ground","far","stale_pos","unknown","old_near","old_far","unknown_age"])
+        self.assertEqual(ids(radar.priority_aircraft(rows)),
+                         ["ground","far","stale_pos","near","unknown","old_near","old_far","unknown_age"])
+        # Sub-second message age fluctuations do not reshuffle fresh aircraft.
+        changed=[dict(a,signal_age=.5) if a["hex"] in ("near","far") else a for a in rows]
+        self.assertEqual(ids(radar.priority_aircraft(changed,(0,0))),ids(radar.priority_aircraft(rows,(0,0))))
+        ties=[dict(hex="b",signal_age=.1,altitude=2000),dict(hex="a",signal_age=9,altitude=2000)]
+        self.assertEqual(ids(radar.priority_aircraft(ties)),["a","b"])
+
     def test_altitude_colors(self):
         cases=[("ground","alt_ground"),(-100,"alt_low"),(0,"alt_low"),(9999,"alt_low"),
                (10000,"alt_mid"),(19999,"alt_mid"),(20000,"alt_high"),
