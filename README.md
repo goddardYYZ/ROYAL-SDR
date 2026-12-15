@@ -4,7 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-1.12.26.1-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) [![Tests](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml?query=branch%3Amain)
 
-**One receiver. Five ways to explore the spectrum.**
+**One receiver. Six ways to explore the spectrum.**
 
 ROYAL SDR is a black-and-gold, keyboard-driven Linux terminal application for USB RTL-SDR receivers. Receive-only, local processing, no account required.
 
@@ -51,6 +51,7 @@ The installer requires Bash, APT, sudo and internet for installation or repair. 
 | AM | Broadcast AM on compatible hardware and VHF airband |
 | ADS-B | Live local 1090 MHz aircraft table and airport-centered radar, altitude colors, callsigns and legend |
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
+| Satellites (testing) | Orbital tracking, upcoming passes, FM reception, SSTV audio and LRPT IQ capture |
 | Airband | Worldwide airport-code and geographic lookup, GPSD, Wi-Fi or manual location |
 
 Python 3.8+ with curses; optional NumPy/SciPy for IQ FM. One receiver mode at a time. Airport data are downloaded on first use and cached for offline lookup.
@@ -72,7 +73,7 @@ Install `dump1090-mutability` if available, or a compatible RTL-enabled readsb f
 
 ## Controls
 
-Home: Up/Down, Enter, or shortcuts 1–7. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
+Home: Up/Down, Enter, or shortcuts 1–8. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
 
 ### FM / AM / NFM radio
 
@@ -161,6 +162,31 @@ The outer and inner range rings represent the full and half radius. The center i
 **Flight trails (testing):** Press P on the radar to show or hide the last 10 minutes of locally observed positions for the highlighted aircraft only. Use Up/Down to switch aircraft and immediately display its recorded trail. History is collected whenever ADS-B is running, including table view and when trails are hidden. Trails use the altitude colors of recorded samples and are drawn beneath aircraft icons and callsigns. They reproject when zooming or changing the center airport; only the highlighted aircraft's trail is drawn; other aircraft retain their history without cluttering the map. Short segments between recorded points are approximate; long reception gaps, implausible position jumps and out-of-range points break the trail. History is sampled at most once every three seconds per aircraft, limited to 201 points per aircraft and 256 aircraft, and stored only in memory. Restarting the decoder, leaving ADS-B or exiting clears the history. The display preference is saved. Demo aircraft move to demonstrate the feature. No predicted routes, online flight data or new packages are required.
 
 Selecting a distant airport does not extend physical reception range or fetch online aircraft. Only locally decoded positions are plotted. This is a receive-only, approximate situational display, not a navigation or air traffic control system. Demo mode starts with a simulated YYZ center and synthetic Toronto-area aircraft. No additional packages or map tiles are required.
+
+### Satellites (testing)
+
+Open menu **8**. This receive-only section includes ISS voice/SSTV, ISS FM repeater and packet/APRS, SO-50 FM repeater, and Meteor M2-3 and M2-4 weather image presets. Frequencies are starting points, not promises of active transmissions. Check [ARISS](https://www.ariss.org/contact-the-iss.html), [AMSAT FM satellites](https://www.amsat.org/live-fm-satellites/) and [SatNOGS DB](https://db.satnogs.org/) for operating status. Meteor frequencies and LRPT symbol rates can change; edit the frequency and choose the correct decoder rate.
+
+| Key | Action |
+| --- | --- |
+| Up/Down | Select satellite/downlink preset |
+| L | Set observer latitude,longitude in decimal degrees; saved locally |
+| H | Reuse the currently selected Airband location (airport coordinates are approximate observer locations) |
+| U | Recalculate upcoming passes, refresh orbital data if cache is old |
+| F | Edit nominal receive frequency in MHz |
+| Enter | Listen to FM audio for voice/packet/SSTV presets |
+| X | Retune FM using the current predicted Doppler correction (manual, not continuous) |
+| R | Record / stop and save |
+| D | Decode most recent LRPT capture using installed SatDump |
+| Space | Stop receiver or recording/decoding |
+| E | Backend logs |
+| Esc | Return home; active recording is finalized |
+
+Orbital tracking requires optional Skyfield/SGP4 (offered by the testing installer, or install `python3-skyfield` on supported Debian/Ubuntu distributions). It uses [CelesTrak JSON GP orbital elements](https://celestrak.org/NORAD/elements/) with a six-hour per-object cache/attempt interval; requests send only the satellite catalog number, not your coordinates. Position and pass predictions are calculated locally. The display includes azimuth (true north), elevation, slant range, predicted Doppler shift, element age, and up to eight passes in the next 48 hours above 10 degrees (UTC). Older than seven days is flagged as stale; forecasts can be wrong even with recent elements. Demo mode uses simulated motion, not actual orbital predictions. Tracking alone does not require an SDR.
+
+**Capture workflow:** Set your observer location, choose a preset, verify its current downlink and wait for a suitable pass. R asks for a recording duration (1–1200 seconds), estimates disk space and requires confirmation. FM presets record 48 kHz mono PCM WAV audio for listening or external SSTV/APRS decoding, such as QSSTV or Dire Wolf. Meteor LRPT records unsigned 8-bit interleaved IQ at 1.024 MS/s (about 123 MB/minute) with rtl_sdr. Recordings and metadata are stored under `${XDG_DATA_HOME:-~/.local/share}/royal-sdr-testing/satellite-captures/`. R or Space stops early and saves what was received. One SDR mode at a time; capture replaces listening. No automated pass scheduling or continuous Doppler retuning yet.
+
+**Weather image decoding:** Install [SatDump](https://docs.satdump.org/) separately and ensure the `satdump` command is on PATH. After a Meteor capture, press D, select 72 or 80 ksymbol/s according to the actual signal, and inspect the decoded output folder. The integration uses SatDump's `pipeline` CLI and `meteor_m2-x_lrpt` / `meteor_m2-x_lrpt_80k` pipelines; older releases may have a different CLI. The raw capture is retained if decoding fails. ISS SSTV is event-based; ROYAL SDR records the audio but does not decode SSTV internally yet. The classic NOAA APT satellites are retired and are not offered as active image presets. A VHF antenna suitable for weather satellites (e.g. 137 MHz V-dipole or QFH) and a VHF/UHF antenna for amateur satellite signals are recommended. No transmit support, automatic antenna rotator or guaranteed signal/image recovery.
 
 ### Spectrum scanner
 
