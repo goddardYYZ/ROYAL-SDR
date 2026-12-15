@@ -415,7 +415,7 @@ class App:
         self.sat_orbit=None; self.sat_passes=[]; self.sat_epoch=None; self.sat_status='Set observer location with L'; self.sat_busy=False; self.sat_token=0; self.sat_queue=queue.Queue()
         self.sat_position=None; self.sat_tick=0; self.sat_record=None; self.sat_last=None; self.sat_decode=None
         self.sat_schedule=None; self.sat_control=None; self.sat_decode_kind=''; self.sat_gallery=[]; self.sat_gallery_sel=0
-        self.air_info=aircraft_info.Enrichment(); self.air_info_online=False; self.air_info_queue=queue.Queue(); self.air_info_db_busy=False; self.air_info_tick=0; self.air_info_current=None; self.air_info_live=False; self.air_info_table=True
+        self.air_info=aircraft_info.Enrichment(); self.air_info_online=False; self.air_info_queue=queue.Queue(); self.air_info_db_busy=False; self.air_info_tick=0; self.air_info_current=None; self.air_info_live=False; self.radar_messages=None
         self.colors={}; self.setup()
 
     def setup(self):
@@ -935,34 +935,25 @@ class App:
         aircraft=self.radar_snapshot()
         index=adsb_radar.selected_index(aircraft,self.radar_selected)
         self.radar_selected=aircraft[index]['hex'] if aircraft else None
-        self.put(7,3,f'Aircraft: {len(aircraft)} | '+self.air_info.status,'gold',True)
-        h,w=self.s.getmaxyx(); count=max(1,h-16)
+        messages=self.radar_messages
+        self.put(6,3,f'Aircraft: {len(aircraft)} | Messages: '+(f'{messages:,}' if messages is not None else '-')+' | Auto refresh','gold',True)
+        self.put(7,3,self.air_info.status,'muted')
+        h,w=self.s.getmaxyx()
+        columns=adsb_radar.table_columns(w)
+        first=9+len(columns)+1
+        count=max(1,(h-5-first)//len(columns))
         start,end=adsb_radar.sidebar_window(len(aircraft),index,count)
-        if self.air_info_table:
-            airline_width=max(12,min(32,w-56))
-            self.put(9,3,f'FLIGHT    {"AIRLINE":<{airline_width}} TYPE  ROUTE      AGE    ALT(ft)','muted')
-        else: self.put(9,3,'ICAO    CALLSIGN   ALT(ft)  SPD(kt)  TRACK   LAT      LON      AGE','muted')
-        self.line(10)
+        for j,group in enumerate(columns):
+            self.put(9+j,3,adsb_radar.table_line(group),'muted')
+        self.line(first-1)
         for i,a in enumerate(aircraft[start:end],start):
-            def field(*keys):
-                for key in keys:
-                    v=a.get(key)
-                    if v is not None: return v
-                return '-'
-            def num(k):
-                v=a.get(k); return f'{v:.2f}' if isinstance(v,(float,int)) else '-'
-            age=a.get('signal_age'); age=f'{age:.1f}s' if age is not None else '?'
-            if self.air_info_table:
-                d=self.air_info.details(a)
-                flight=d.get('flight_number') or adsb_radar.callsign(a)
-                airline=d.get('airline') or '-'
-                line=f'{flight[:9]:9} {airline[:airline_width]:<{airline_width}} {(d.get("type_code") or "-")[:5]:5} {(d.get("route") or "-")[:9]:9} {age:>6} {str(field("alt_baro","altitude")):>7}'
-            else:
-                line=f"{str(field('hex'))[:7]:7} {str(field('flight')).strip()[:9]:9} {str(field('alt_baro','altitude')):>7}  {str(field('gs','speed')):>7}  {str(field('track')):>5}  {num('lat'):>7}  {num('lon'):>7}  {age:>4}"
-            self.put(11+i-start,3,line,adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
-        if not aircraft: self.put(12,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
+            values=adsb_radar.table_values(a,self.air_info.details(a))
+            for j,group in enumerate(columns):
+                self.put(first+(i-start)*len(columns)+j,3,adsb_radar.table_line(group,values),
+                         adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
+        if not aircraft: self.put(first,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
         self.put(h-5,3,'~ inferred flight ID | Routes are database estimates | N online U database','muted')
-        self.hint('M Radar  I Info  T Table mode  ↑↓ Select  A Code  C Browse  R Restart')
+        self.hint('M Radar  I Info  ↑↓ Select  A Code  C Browse  R Restart  Esc Home')
 
     def air_info_toggle(self):
         if self.demo:
@@ -1476,6 +1467,7 @@ class App:
             self.radar_history.update(aircraft,tick,age)
 
     def radar_snapshot(self):
+        self.radar_messages=None
         if self.b.mode!='adsb': return []
         data=self.b.aircraft()
         if not isinstance(data,dict): return []
@@ -1486,6 +1478,8 @@ class App:
             try:
                 if time.time()-(self.b.adsdir/'aircraft.json').stat().st_mtime>60: return []
             except OSError: return []
+        messages=data.get('messages')
+        if isinstance(messages,int) and not isinstance(messages,bool) and messages>=0: self.radar_messages=messages
         aircraft=data.get('aircraft')
         return adsb_radar.recent_aircraft(aircraft) if isinstance(aircraft,list) else []
 
@@ -1606,7 +1600,6 @@ class App:
         elif k=='i': self.air_info_open()
         elif k=='n': self.air_info_toggle()
         elif k=='u': self.air_info_download()
-        elif k=='t' and not self.radar_view: self.air_info_table=not self.air_info_table
         elif k=='a':
             if self.air_busy: self.flash('A location lookup is already running.'); return
             code=self.prompt('Radar center: IATA / ICAO airport code (YYZ or CYYZ)','')
