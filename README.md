@@ -52,6 +52,8 @@ Settings are under `${XDG_CONFIG_HOME:-$HOME/.config}/<namespace>/settings.json`
 - **kitty-testing** is the Kitty development branch, created from the former testing branch with its complete commit history. Test Kitty changes here before promoting to kitty-main.
 - The old **testing** name is retired from the installer; the old remote ref may remain temporarily until removed. Existing local checkouts, launchers and data are not deleted or automatically migrated. Install option 4 to use `royal-sdr-kitty-testing`, with independent settings. Install option 3 for the Kitty stable build.
 
+**Native ADS-B scope:** the GNOME/native branches intentionally use a text-only aircraft table and radar. They do not include the aircraft photo viewer, photo preview controls, image lookups or Pillow dependency. Aircraft photographs remain exclusive to the Kitty builds. The universal installer retains the Kitty-only dependency and module checks so all four options continue to work.
+
 For manual clones, branch detection handles the named branches automatically. If running an unlabelled source archive or detached checkout, set `ROYAL_SDR_CHANNEL` to its intended branch explicitly. The installer needs Bash, APT, sudo and internet for installation/repair. It does not add third-party APT repositories, modify kernel drivers or forcibly stop services.
 
 ## Features
