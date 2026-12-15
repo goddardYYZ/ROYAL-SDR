@@ -24,7 +24,7 @@ import time
 
 from release_info import VERSION, namespace
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / namespace() / 'settings.json'
-DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True)
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True, radar_trails=False)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
@@ -65,7 +65,7 @@ def load_config():
         d['fm_deemphasis'] = 50 if d['fm_deemphasis']==50 else 75
         d['fm_blend'] = d['fm_blend'] if d['fm_blend'] in (25,50,75,100) else 50
         d['fm_width'] = d['fm_width'] if d['fm_width'] in fm_iq.WIDTHS else 200
-        for k in ('radar_callsigns','radar_legend'):
+        for k in ('radar_callsigns','radar_legend','radar_trails'):
             d[k] = d[k] if isinstance(d[k],bool) else DEFAULTS[k]
         for k in ('fm_iq','fm_adaptive'): d[k] = d[k] if isinstance(d[k],bool) else True
         for k in ('fm','am'): d[k] = frequency(d[k],'Hz')
@@ -342,7 +342,12 @@ class Backend:
 
     def aircraft(self):
         if self.demo:
-            return dict(messages=12580,aircraft=[dict(hex='DE0001',flight='DEMO101',alt_baro=32000,gs=410,track=82,lat=43.6,lon=-79.7,seen=0.4),dict(hex='DE0002',flight='DEMO202',alt_baro=5500,gs=180,track=270,lat=43.7,lon=-79.5,seen=2.0)])
+            aircraft=[dict(hex='DE0001',flight='DEMO101',alt_baro=32000,gs=410,track=82,lat=43.6,lon=-79.7,seen=0.4),dict(hex='DE0002',flight='DEMO202',alt_baro=5500,gs=180,track=270,lat=43.7,lon=-79.5,seen=2.0)]
+            elapsed=max(0,time.monotonic()-self.started) if self.mode=='adsb' else 0
+            for a in aircraft:
+                a['lat'],a['lon']=adsb_radar.destination((a['lat'],a['lon']),a['track'],a['gs']*1.852*elapsed/3600)
+                a['seen_pos']=a['seen']
+            return dict(messages=12580+int(elapsed*20),aircraft=aircraft)
         try: return json.loads((self.adsdir/'aircraft.json').read_text())
         except (OSError,ValueError): return {}
 
@@ -398,6 +403,7 @@ class App:
         self.geo_airports={}; self.geo_labels={}; self.geo_path=[]; self.geo_options=[]; self.geo_sel=0; self.geo_filter=''; self.geo_error=''
         self.fm_analyzer=False; self.gain_trial=None
         self.geo_return='airband'; self.radar_view=False; self.radar_center=None; self.radar_label=''; self.radar_range=50; self.radar_selected=None; self.radar_pending=False; self.radar_token=0
+        self.radar_history=adsb_radar.TrailHistory(); self.radar_sample_at=0
         self.colors={}; self.setup()
 
     def setup(self):
@@ -499,7 +505,7 @@ class App:
         self.b.stop(); self.b.error=''; self.offset=0; self.next_tune=0; self.from_scan=False; self.from_airband=False
         if index in (0,1): self.tune('FM' if index==0 else 'AM',self.cfg['fm' if index==0 else 'am'])
         elif index==2:
-            self.page='adsb'; self.b.adsb()
+            self.page='adsb'; self.restart_adsb()
             if self.demo and self.radar_center is None:
                 self.set_radar_airport(airband.demo_airports()[0]['CYYZ'])
         elif index==3: self.page='scan'; self.reset_scan()
@@ -511,6 +517,7 @@ class App:
 
     def go_home(self):
         self.radar_token+=1; self.radar_pending=False
+        self.radar_history.clear(); self.radar_sample_at=0
         self.b.stop(); self.b.error=''; self.next_tune=0; self.page='home'; self.sel=0; self.from_airband=False
 
     def tune(self,mode,hz):
@@ -943,6 +950,31 @@ class App:
                 self.air_queue.put(('radar_center',token,None,str(exc)))
         threading.Thread(target=worker,daemon=True).start()
 
+    def restart_adsb(self):
+        self.radar_history.clear(); self.radar_sample_at=0
+        self.b.adsb()
+
+    def update_radar_history(self):
+        if self.b.mode!='adsb':
+            if self.radar_history.tracks: self.radar_history.clear()
+            self.radar_sample_at=0
+            return
+        tick=time.monotonic()
+        if tick-self.radar_sample_at<1: return
+        self.radar_sample_at=tick
+        self.radar_history.prune(tick)
+        data=self.b.aircraft()
+        if not isinstance(data,dict): return
+        age=0
+        if not self.demo:
+            try: modified=(self.b.adsdir/'aircraft.json').stat().st_mtime
+            except OSError: return
+            stamp=adsb_radar.number(data.get('now'),modified)
+            age=max(0,time.time()-min(stamp,modified))
+        aircraft=data.get('aircraft')
+        if isinstance(aircraft,list):
+            self.radar_history.update(aircraft,tick,age)
+
     def radar_rows(self):
         if self.radar_center is None or not self.b.mode: return []
         data=self.b.aircraft()
@@ -979,6 +1011,13 @@ class App:
         cx=(map_left+map_right)//2; cy=(map_top+map_bottom)//2
         cells=adsb_radar.ring_cells(rx,ry)
         for (x,y),mark in cells.items(): self.put(cy+y,cx+x,mark,'muted')
+        if self.cfg['radar_trails']:
+            # Draw underneath compass, aircraft markers and callsign labels.
+            trail_rows=sorted(rows,key=lambda a:(a['hex']==self.radar_selected,-a['distance']))
+            for a in trail_rows:
+                points=self.radar_history.points(a['hex'])
+                for (x,y),color in adsb_radar.trail_cells(points,self.radar_center,self.radar_range,rx,ry).items():
+                    self.put(cy+y,cx+x,'•',color,a['hex']==self.radar_selected)
         compass=[(cx,cy-ry,'N'),(cx,cy+ry,'S'),(cx-rx,cy,'W'),(cx+rx,cy,'E'),(cx,cy,'+')]
         for x,y,mark in compass: self.put(y,x,mark,'gold',True)
         # Closest wins when symbols overlap; selected aircraft always wins.
@@ -1010,11 +1049,12 @@ class App:
                 self.put(i,lx,'■ '+label,color,True)
             self.put(15,lx,'↑ Track / o Unknown','white')
             self.put(16,lx,'+ Center / Inverse sel','gold')
+            if map_bottom>=17: self.put(17,lx,'• Observed trail','muted')
             if not all(color in self.colors for color,_ in adsb_radar.ALTITUDE_LEGEND):
                 self.put(8,lx,'ALTITUDE (no colors)','muted',True)
-        if labels:
-            self.put(6,3,f'Callsigns ON | {shown}/{len(rows)} shown (zoom for space)','muted')
-        else: self.put(6,3,'Callsigns OFF | L toggles labels','muted')
+        label_status=f'Callsigns ON {shown}/{len(rows)}' if labels else 'Callsigns OFF'
+        trail_status='Trails ON (10 min)' if self.cfg['radar_trails'] else 'Trails OFF'
+        self.put(6,3,label_status+' | '+trail_status,'muted')
         if self.radar_pending: self.put(6,3,'Looking up airport...','gold')
         if selected:
             a=selected
@@ -1025,7 +1065,7 @@ class App:
         else:
             self.put(h-7,3,'No recent aircraft positions within this range.','muted')
             self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
-        self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | L Callsigns | V Legend | E Logs','muted')
+        self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | L Callsigns | V Legend | P • Trails | E Logs','muted')
         self.hint('M Table  A Code  C Browse  +/- Zoom  ↑↓ Select  Z Reset  R Restart')
 
     def adsb_key(self,k):
@@ -1037,7 +1077,9 @@ class App:
                 try: self.radar_lookup(airband.normalize_airport_code(code))
                 except ValueError as exc: self.flash(str(exc))
         elif k=='c': self.geo_open(return_page='adsb')
-        elif k=='r': self.b.adsb()
+        elif k=='r': self.restart_adsb()
+        elif k=='p' and self.radar_view:
+            self.cfg['radar_trails']=not self.cfg['radar_trails']; self.save()
         elif k=='l' and self.radar_view:
             self.cfg['radar_callsigns']=not self.cfg['radar_callsigns']; self.save()
         elif k=='v' and self.radar_view:
@@ -1255,6 +1297,7 @@ class App:
             while self.running:
                 self.b.check()
                 self.b.update_metrics(); self.gain_update()
+                self.update_radar_history()
                 self.air_update()
                 if self.next_tune and time.monotonic()>=self.next_tune: self.tune(self.radio_mode,self.hz)
                 if self.b.mode=='scan': self.scan_update()
