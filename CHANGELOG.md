@@ -2,7 +2,7 @@
 
 ## Unreleased (testing)
 
-- Add toggleable, altitude-colored ADS-B position trails with ten-minute bounded session history, gap-aware rendering and moving demo aircraft.
+- Add toggleable, altitude-colored ADS-B position trails with ten-minute bounded session history, gap-aware rendering and moving demo aircraft. Only the highlighted aircraft's trail is displayed to reduce clutter.
 
 ## 1.12.26.1 - 2026-12-13
 
