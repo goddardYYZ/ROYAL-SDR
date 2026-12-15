@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Restore all original ADS-B table telemetry and message count alongside enriched aircraft data, using a responsive one- or two-line layout.
+
 - Add aircraft information page, offline aircraft/airline database and opt-in HexDB enrichment; display flight ID, airline, type and estimated route in both ADS-B lists.
 
 - Add toggleable left-hand ADS-B aircraft list sorted by latest received message, including unpositioned and out-of-range aircraft, with linked selection and scrolling.
