@@ -1011,13 +1011,11 @@ class App:
         cx=(map_left+map_right)//2; cy=(map_top+map_bottom)//2
         cells=adsb_radar.ring_cells(rx,ry)
         for (x,y),mark in cells.items(): self.put(cy+y,cx+x,mark,'muted')
-        if self.cfg['radar_trails']:
-            # Draw underneath compass, aircraft markers and callsign labels.
-            trail_rows=sorted(rows,key=lambda a:(a['hex']==self.radar_selected,-a['distance']))
-            for a in trail_rows:
-                points=self.radar_history.points(a['hex'])
-                for (x,y),color in adsb_radar.trail_cells(points,self.radar_center,self.radar_range,rx,ry).items():
-                    self.put(cy+y,cx+x,'•',color,a['hex']==self.radar_selected)
+        if self.cfg['radar_trails'] and selected:
+            # Keep history for all aircraft, but draw only the highlighted one.
+            points=self.radar_history.points(selected['hex'])
+            for (x,y),color in adsb_radar.trail_cells(points,self.radar_center,self.radar_range,rx,ry).items():
+                self.put(cy+y,cx+x,'•',color,True)
         compass=[(cx,cy-ry,'N'),(cx,cy+ry,'S'),(cx-rx,cy,'W'),(cx+rx,cy,'E'),(cx,cy,'+')]
         for x,y,mark in compass: self.put(y,x,mark,'gold',True)
         # Closest wins when symbols overlap; selected aircraft always wins.
@@ -1049,11 +1047,11 @@ class App:
                 self.put(i,lx,'■ '+label,color,True)
             self.put(15,lx,'↑ Track / o Unknown','white')
             self.put(16,lx,'+ Center / Inverse sel','gold')
-            if map_bottom>=17: self.put(17,lx,'• Observed trail','muted')
+            if map_bottom>=17: self.put(17,lx,'• Selected trail','muted')
             if not all(color in self.colors for color,_ in adsb_radar.ALTITUDE_LEGEND):
                 self.put(8,lx,'ALTITUDE (no colors)','muted',True)
         label_status=f'Callsigns ON {shown}/{len(rows)}' if labels else 'Callsigns OFF'
-        trail_status='Trails ON (10 min)' if self.cfg['radar_trails'] else 'Trails OFF'
+        trail_status='Selected trail ON (10 min)' if self.cfg['radar_trails'] else 'Trails OFF'
         self.put(6,3,label_status+' | '+trail_status,'muted')
         if self.radar_pending: self.put(6,3,'Looking up airport...','gold')
         if selected:
@@ -1065,7 +1063,7 @@ class App:
         else:
             self.put(h-7,3,'No recent aircraft positions within this range.','muted')
             self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
-        self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | L Callsigns | V Legend | P • Trails | E Logs','muted')
+        self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | L Callsigns | V Legend | P Trail | E Logs','muted')
         self.hint('M Table  A Code  C Browse  +/- Zoom  ↑↓ Select  Z Reset  R Restart')
 
     def adsb_key(self,k):
