@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Add on-demand aircraft thumbnail viewer with native Kitty/Sixel graphics, Planespotters-first lookup, opt-in HexDB fallback, photographer attribution and optional Pillow support.
+
 - Display aircraft distance in kilometers in the ADS-B table when a radar airport is selected, using the same calculation as distance sorting.
 
 - Remove redundant Flight column from the ADS-B table. Sort signals under 10 seconds by selected-airport distance or altitude without a center; retain age ordering for older signals and unchanged refresh speed.
