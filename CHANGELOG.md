@@ -1,5 +1,7 @@
 # Changelog
 
+> Legacy branch retained; active Kitty work continues in `kitty-main`.
+
 ## Unreleased (testing)
 
 - Add an off-by-default bottom-right native Kitty aircraft preview in ADS-B table and radar views, with adaptive layout, debounced selected-aircraft lookup, attribution and shared full-photo viewer (F).
