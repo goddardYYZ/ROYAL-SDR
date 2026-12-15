@@ -937,7 +937,8 @@ class App:
         self.radar_selected=aircraft[index]['hex'] if aircraft else None
         messages=self.radar_messages
         self.put(6,3,f'Aircraft: {len(aircraft)} | Messages: '+(f'{messages:,}' if messages is not None else '-')+' | Auto refresh','gold',True)
-        self.put(7,3,self.air_info.status,'muted')
+        self.put(7,3,('Sort: <10s by airport distance' if self.radar_center is not None else 'Sort: <10s by altitude')+' | Older by age','muted')
+        self.put(8,3,self.air_info.status,'muted')
         h,w=self.s.getmaxyx()
         columns=adsb_radar.table_columns(w)
         first=9+len(columns)+1
@@ -952,7 +953,7 @@ class App:
                 self.put(first+(i-start)*len(columns)+j,3,adsb_radar.table_line(group,values),
                          adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
         if not aircraft: self.put(first,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
-        self.put(h-5,3,'~ inferred flight ID | Routes are database estimates | N online U database','muted')
+        self.put(h-5,3,'Routes are database estimates | N online U database','muted')
         self.hint('M Radar  I Info  ↑↓ Select  A Code  C Browse  R Restart  Esc Home')
 
     def air_info_toggle(self):
@@ -1035,7 +1036,7 @@ class App:
         threading.Thread(target=worker,daemon=True).start()
 
     def air_info_open(self):
-        rows=self.radar_rows() if self.radar_view and not self.cfg['radar_aircraft_list'] else self.radar_snapshot()
+        rows=adsb_radar.priority_aircraft(self.radar_rows(),self.radar_center) if self.radar_view and not self.cfg['radar_aircraft_list'] else self.radar_snapshot()
         if not rows: self.flash('No aircraft selected.'); return
         index=adsb_radar.selected_index(rows,self.radar_selected)
         self.air_info_current=rows[index]; self.air_info_live=True
@@ -1481,7 +1482,7 @@ class App:
         messages=data.get('messages')
         if isinstance(messages,int) and not isinstance(messages,bool) and messages>=0: self.radar_messages=messages
         aircraft=data.get('aircraft')
-        return adsb_radar.recent_aircraft(aircraft) if isinstance(aircraft,list) else []
+        return adsb_radar.priority_aircraft(adsb_radar.recent_aircraft(aircraft),self.radar_center) if isinstance(aircraft,list) else []
 
     def radar_rows(self,aircraft=None):
         if self.radar_center is None: return []
@@ -1499,7 +1500,7 @@ class App:
         aircraft=self.radar_snapshot()
         rows=self.radar_rows(aircraft)
         show_list=self.cfg['radar_aircraft_list']
-        choices=aircraft if show_list else rows
+        choices=aircraft if show_list else adsb_radar.priority_aircraft(rows,self.radar_center)
         index=adsb_radar.selected_index(choices,self.radar_selected)
         active=choices[index] if choices else None
         self.radar_selected=active['hex'] if active else None
@@ -1547,7 +1548,7 @@ class App:
         if show_list:
             divider=map_left-2; airline_width=divider-13
             for y in range(8,map_bottom+1): self.put(y,divider,'│','muted')
-            self.put(8,3,f'TRACKED {len(aircraft)} / NEWEST','gold',True)
+            self.put(8,3,f'TRACKED {len(aircraft)} / NEAR','gold',True)
             self.put(9,3,'FLIGHT    TYPE   AGE','muted')
             capacity=max(1,(map_bottom-10)//2)
             start,end=adsb_radar.sidebar_window(len(aircraft),index,capacity)
@@ -1623,7 +1624,7 @@ class App:
         elif k in (curses.KEY_UP,curses.KEY_DOWN):
             step=-1 if k==curses.KEY_UP else 1
             if self.radar_view:
-                rows=self.radar_snapshot() if self.cfg['radar_aircraft_list'] else self.radar_rows()
+                rows=self.radar_snapshot() if self.cfg['radar_aircraft_list'] else adsb_radar.priority_aircraft(self.radar_rows(),self.radar_center)
                 if rows:
                     index=adsb_radar.selected_index(rows,self.radar_selected)
                     self.radar_selected=rows[(index+step)%len(rows)]['hex']
