@@ -203,6 +203,16 @@ if [[ $branch == testing ]]; then
     done
 fi
 
+if [[ $branch == testing ]]; then
+    [[ -f "$target/aircraft_info.py" ]] || die 'Missing aircraft information module.'
+    if ask 'Download/update optional offline aircraft and airline database?'; then
+        if ! ROYAL_SDR_CHANNEL="$branch" python3 "$target/aircraft_info.py" --download; then
+            warn 'Aircraft database unavailable; receiver still works.'
+            partial=1
+        fi
+    fi
+fi
+
 printf '\n[3/4] Checking installation...\n'
 python3 -c 'import sys, curses; assert sys.version_info >= (3, 8), "Python 3.8 or newer required"'
 for tool in rtl_fm rtl_sdr rtl_power rtl_test; do
