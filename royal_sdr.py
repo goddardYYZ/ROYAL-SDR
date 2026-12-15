@@ -962,7 +962,8 @@ class App:
         if not aircraft: self.put(first,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
         self.put(h-5,3,'Routes are database estimates | N online U database','muted')
         self.photo_preview(region,aircraft[index] if aircraft else None)
-        self.hint('M Radar I Info B Preview F Photo O Link ↑↓ Select A Code C Browse R Restart')
+        preview='B Preview '+('ON' if region else 'ON (hidden)' if getattr(self,'photo_preview_on',False) else 'OFF')
+        self.hint('M Radar I Info '+preview+' F Photo O Link ↑↓ A Code C Browse R Restart')
 
     def air_info_toggle(self):
         if self.demo:
@@ -1115,10 +1116,10 @@ class App:
     def photo_preview(self,region,a):
         if not getattr(self,'photo_preview_on',False): return
         if not region:
-            self.put(8,3,'Photo preview ON | enlarge terminal for image','muted')
             return
         self.photo_select(a)
-        if self.demo: self.photo_status='Demo: no external photo requests'
+        if not self.photo_current: self.photo_status='No aircraft selected'
+        elif self.demo: self.photo_status='Demo: no external photo requests'
         elif self.photo_current and not self.photo_attempted and not self.photo_pending:
             now=time.monotonic()
             if now>=self.photo_next and now-self.photo_since>=0.6: self.photo_fetch()
@@ -1231,7 +1232,7 @@ class App:
             for provider,seconds in backoff.items():
                 self.photo_backoff[provider]=max(self.photo_backoff.get(provider,0),tick+seconds)
                 if provider=='HexDB': self.air_info.next_request=max(self.air_info.next_request,tick+seconds)
-            if token==self.photo_token and (self.page=='airphoto' or (self.page=='adsb' and self.photo_preview_on)):
+            if token==self.photo_token:
                 self.photo_result=result; self.photo_status=status
 
     def photo_clear(self):
@@ -1830,7 +1831,8 @@ class App:
             self.put(h-7,3,'No recent aircraft positions within this range.','muted')
             self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
         self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | T List | L Callsigns | V Legend | P Trail | E Logs','muted')
-        self.hint('M Table I Info B Preview F Photo O Link A Code C Browse +/- Zoom ↑↓ Select')
+        preview='B Preview '+('ON' if region else 'ON (hidden)' if getattr(self,'photo_preview_on',False) else 'OFF')
+        self.hint('M Table I Info '+preview+' F Photo O Link A Code C Browse +/- Zoom ↑↓')
 
     def adsb_key(self,k):
         if k=='m': self.radar_view=not self.radar_view
