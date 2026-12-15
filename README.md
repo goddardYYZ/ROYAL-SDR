@@ -2,9 +2,7 @@
 
 # ROYAL SDR
 
-> Legacy testing branch: active Kitty development has moved to [kitty-main](https://github.com/goddardYYZ/ROYAL-SDR/tree/kitty-main). Use the shared installer below for new installations.
-
-![Version](https://img.shields.io/badge/version-1.12.26.1-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) [![Tests](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml/badge.svg?branch=testing)](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml?query=branch%3Atesting)
+![Version](https://img.shields.io/badge/version-1.12.26.1-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) [![Tests](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml/badge.svg?branch=kitty-testing)](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml?query=branch%3Akitty-testing)
 
 **One receiver. Six ways to explore the spectrum.**
 
@@ -12,7 +10,7 @@ ROYAL SDR is a black-and-gold, keyboard-driven Linux terminal application for US
 
 ## Installation (recommended)
 
-The same interactive installer is available on all branches. It supports Debian, Ubuntu and Linux Mint and installs each build into its own checkout. Download from **main**, review, and run as your normal user (not with sudo):
+The same interactive installer is available for all four active branches. It supports Debian, Ubuntu and Linux Mint and installs each build into its own checkout. Download from **main**, review, and run as your normal user (not with sudo):
 
 ```bash
 curl -fL https://raw.githubusercontent.com/goddardYYZ/ROYAL-SDR/main/install.sh -o royal-sdr-install.sh
@@ -25,9 +23,10 @@ Choose the build you want:
 | --- | --- | --- | --- | --- |
 | 1 | [main](https://github.com/goddardYYZ/ROYAL-SDR/tree/main) | GNOME / native stable | `royal-sdr` | `royal-sdr --demo` |
 | 2 | [main-testing](https://github.com/goddardYYZ/ROYAL-SDR/tree/main-testing) | GNOME / native development | `royal-sdr-main-testing` | `royal-sdr-main-testing --demo` |
-| 3 | [kitty-main](https://github.com/goddardYYZ/ROYAL-SDR/tree/kitty-main) | Kitty build, native graphics | `royal-sdr-kitty` | `royal-sdr-kitty --demo` |
+| 3 | [kitty-main](https://github.com/goddardYYZ/ROYAL-SDR/tree/kitty-main) | Kitty stable, native graphics | `royal-sdr-kitty` | `royal-sdr-kitty --demo` |
+| 4 | [kitty-testing](https://github.com/goddardYYZ/ROYAL-SDR/tree/kitty-testing) | Kitty development | `royal-sdr-kitty-testing` | `royal-sdr-kitty-testing --demo` |
 
-If the command is not on PATH, prefix it with `~/.local/bin/`. Approve the APT dependency installation when requested. Only the Kitty build installs Kitty and offers its optional Pillow, Skyfield and aircraft database dependencies. The GNOME/native builds run in your current terminal and do not install or automatically launch Kitty. They do not require GNOME Terminal specifically.
+If the command is not on PATH, prefix it with `~/.local/bin/`. Approve the APT dependency installation when requested. Only the two Kitty builds install Kitty and offer their optional Pillow, Skyfield and aircraft database dependencies. The GNOME/native builds run in your current terminal and do not install or automatically launch Kitty. They do not require GNOME Terminal specifically.
 
 ### Updating an existing installation
 
@@ -40,6 +39,7 @@ Each branch has a separate checkout under `${XDG_DATA_HOME:-$HOME/.local/share}/
 | main | `royal-sdr` |
 | main-testing | `royal-sdr-main-testing` |
 | kitty-main | `royal-sdr-kitty` |
+| kitty-testing | `royal-sdr-kitty-testing` |
 | testing (legacy) | `royal-sdr-testing` |
 
 Settings are under `${XDG_CONFIG_HOME:-$HOME/.config}/<namespace>/settings.json`; namespaced caches and captures use the corresponding XDG cache/data directories. The FM decoder helper binaries are shared. The installer refuses to overwrite unrelated or locally modified checkouts. It does not change your system terminal defaults.
@@ -47,11 +47,16 @@ Settings are under `${XDG_CONFIG_HOME:-$HOME/.config}/<namespace>/settings.json`
 ### Development branches and migration
 
 - **main** is the stable GNOME/native build.
-- **main-testing** starts from the stable main application and is the development branch for GNOME/native changes. Tested GNOME changes can be promoted to main.
-- **kitty-main** starts from the former testing application, retaining native photographs, embedded previews, satellite tools and other newer ADS-B features. Kitty-specific work belongs here.
-- **testing** is retained as a legacy branch, not an active installer option. Existing checkouts, launchers and data are not deleted or automatically migrated. To switch to the new Kitty build, install option 3 and use `royal-sdr-kitty`. New branch settings start independently; keep your legacy settings as a backup.
+- **main-testing** is the GNOME/native development branch. Tested GNOME changes can be promoted to main.
+- **kitty-main** is the stable Kitty branch, retaining native photographs, embedded previews, satellite tools and the newer ADS-B features.
+- **kitty-testing** is the Kitty development branch, created from the former testing branch with its complete commit history. Test Kitty changes here before promoting to kitty-main.
+- The old **testing** name is retired from the installer; the old remote ref may remain temporarily until removed. Existing local checkouts, launchers and data are not deleted or automatically migrated. Install option 4 to use `royal-sdr-kitty-testing`, with independent settings. Install option 3 for the Kitty stable build.
 
 For manual clones, branch detection handles the named branches automatically. If running an unlabelled source archive or detached checkout, set `ROYAL_SDR_CHANNEL` to its intended branch explicitly. The installer needs Bash, APT, sudo and internet for installation/repair. It does not add third-party APT repositories, modify kernel drivers or forcibly stop services.
+
+### Kitty launch behaviour
+
+On a local interactive desktop, `royal-sdr-kitty-testing` automatically opens Kitty or reuses the current Kitty window. SSH, headless sessions, multiplexers, piped commands, `--version` and `--help` stay in the current terminal. To opt out for one launch, run `ROYAL_SDR_TERMINAL=current royal-sdr-kitty-testing`. For a manual clone, run `bash launch.sh`.
 
 ## Features
 
@@ -73,10 +78,10 @@ The installer above is preferred, especially for stereo/RDS and ADS-B. For basic
 ```bash
 sudo apt update
 sudo apt install git python3 rtl-sdr pulseaudio-utils python3-numpy python3-scipy
-git clone --branch main --single-branch https://github.com/goddardYYZ/ROYAL-SDR.git
+git clone --branch kitty-testing --single-branch https://github.com/goddardYYZ/ROYAL-SDR.git
 cd ROYAL-SDR
-python3 royal_sdr.py --demo
-python3 royal_sdr.py
+bash launch.sh --demo
+bash launch.sh
 ```
 
 Install `dump1090-mutability` if available, or a compatible RTL-enabled readsb for ADS-B. Do not enable decoder autostart if you intend to use the dongle exclusively in ROYAL SDR. Audio uses paplay, aplay or SoX play. Optional stereo/RDS helpers are installed most easily using the recommended installer. Demo mode uses synthetic data, needs no receiver, and does not save settings.
