@@ -83,11 +83,12 @@ if installed "$branch"; then
                 fi
                 # Launch the verified local checkout without sudo, APT or a Git pull.
                 export ROYAL_SDR_CHANNEL="$branch"
-                if [[ ${action:-1} == 2 ]]; then
-                    exec python3 "$target/royal_sdr.py" --demo
-                else
-                    exec python3 "$target/royal_sdr.py"
+                args=()
+                if [[ ${action:-1} == 2 ]]; then args+=(--demo); fi
+                if [[ $branch == testing && -f "$target/launch.sh" ]]; then
+                    exec bash "$target/launch.sh" "${args[@]}"
                 fi
+                exec python3 "$target/royal_sdr.py" "${args[@]}"
                 ;;
             3) break ;;
             4|q|Q) exit 0 ;;
@@ -176,6 +177,13 @@ if ! has gpsd || ! has cgps; then
     fi
 
 if [[ $branch == testing ]]; then
+    if ! has kitty; then
+        printf '\nInstalling Kitty for ROYAL SDR native graphics...\n'
+        if ! sudo apt-get install -y kitty; then
+            warn 'Kitty unavailable; ROYAL SDR will use the current terminal.'
+            partial=1
+        fi
+    fi
     if ! python3 -c 'from PIL import Image' >/dev/null 2>&1; then
         if ask 'Install optional Pillow for native aircraft photo rendering?'; then
             if ! sudo apt-get install -y python3-pil; then
@@ -213,6 +221,8 @@ fi
 
 if [[ $branch == testing ]]; then
     [[ -f "$target/aircraft_info.py" && -f "$target/aircraft_photo.py" ]] || die 'Missing aircraft information/photo module.'
+    [[ -f "$target/launch.sh" ]] || die 'Missing Kitty-aware launch script.'
+    bash -n "$target/launch.sh"
     if ask 'Download/update optional offline aircraft and airline database?'; then
         if ! ROYAL_SDR_CHANNEL="$branch" python3 "$target/aircraft_info.py" --download; then
             warn 'Aircraft database unavailable; receiver still works.'
@@ -239,7 +249,11 @@ trap 'rm -f -- "$tmp"' EXIT
 {
     printf '#!/usr/bin/env bash\n%s\n' "$managed"
     printf 'export ROYAL_SDR_CHANNEL=%q\n' "$branch"
-    printf 'exec python3 %q "$@"\n' "$target/royal_sdr.py"
+    if [[ $branch == testing ]]; then
+        printf 'exec bash %q "$@"\n' "$target/launch.sh"
+    else
+        printf 'exec python3 %q "$@"\n' "$target/royal_sdr.py"
+    fi
 } > "$tmp"
 chmod 755 "$tmp"
 mv -f -- "$tmp" "$bin/$launcher"
