@@ -11,6 +11,7 @@ import os
 import queue
 import airband
 import adsb_radar
+import aircraft_info
 import satellites
 import sat_doppler
 import sat_sstv
@@ -414,6 +415,7 @@ class App:
         self.sat_orbit=None; self.sat_passes=[]; self.sat_epoch=None; self.sat_status='Set observer location with L'; self.sat_busy=False; self.sat_token=0; self.sat_queue=queue.Queue()
         self.sat_position=None; self.sat_tick=0; self.sat_record=None; self.sat_last=None; self.sat_decode=None
         self.sat_schedule=None; self.sat_control=None; self.sat_decode_kind=''; self.sat_gallery=[]; self.sat_gallery_sel=0
+        self.air_info=aircraft_info.Enrichment(); self.air_info_online=False; self.air_info_queue=queue.Queue(); self.air_info_db_busy=False; self.air_info_tick=0; self.air_info_current=None; self.air_info_live=False; self.air_info_table=True
         self.colors={}; self.setup()
 
     def setup(self):
@@ -929,13 +931,19 @@ class App:
 
     def adsb(self):
         if self.radar_view: self.radar_page(); return
-        self.header('AIR TRAFFIC / ADS-B','1090 MHz  /  Live local aircraft messages')
-        d=self.b.aircraft() if self.b.mode else {}; aircraft=[a for a in d.get('aircraft',[]) if (a.get('seen') or 0)<60]
-        aircraft.sort(key=lambda a:(a.get('seen') or 0))
-        self.put(7,3,f"Aircraft: {len(aircraft)}    Messages: {d.get('messages',0):,}    Refresh: automatic",'gold',True)
-        h,w=self.s.getmaxyx(); self.put(9,3,'ICAO    CALLSIGN   ALT(ft)  SPD(kt)  TRACK   LAT      LON      AGE','muted'); self.line(10)
-        count=max(1,h-16); self.offset=min(self.offset,max(0,len(aircraft)-count))
-        for i,a in enumerate(aircraft[self.offset:self.offset+count]):
+        self.header('AIR TRAFFIC / ADS-B','1090 MHz | Local messages / database enrichment')
+        aircraft=self.radar_snapshot()
+        index=adsb_radar.selected_index(aircraft,self.radar_selected)
+        self.radar_selected=aircraft[index]['hex'] if aircraft else None
+        self.put(7,3,f'Aircraft: {len(aircraft)} | '+self.air_info.status,'gold',True)
+        h,w=self.s.getmaxyx(); count=max(1,h-16)
+        start,end=adsb_radar.sidebar_window(len(aircraft),index,count)
+        if self.air_info_table:
+            airline_width=max(12,min(32,w-56))
+            self.put(9,3,f'FLIGHT    {"AIRLINE":<{airline_width}} TYPE  ROUTE      AGE    ALT(ft)','muted')
+        else: self.put(9,3,'ICAO    CALLSIGN   ALT(ft)  SPD(kt)  TRACK   LAT      LON      AGE','muted')
+        self.line(10)
+        for i,a in enumerate(aircraft[start:end],start):
             def field(*keys):
                 for key in keys:
                     v=a.get(key)
@@ -943,10 +951,142 @@ class App:
                 return '-'
             def num(k):
                 v=a.get(k); return f'{v:.2f}' if isinstance(v,(float,int)) else '-'
-            age=a.get('seen'); age=f'{age:.0f}s' if isinstance(age,(float,int)) else '-'
-            self.put(11+i,3,f"{str(field('hex'))[:7]:7} {str(field('flight')).strip()[:9]:9} {str(field('alt_baro','altitude')):>7}  {str(field('gs','speed')):>7}  {str(field('track')):>5}  {num('lat'):>7}  {num('lon'):>7}  {age:>4}")
+            age=a.get('signal_age'); age=f'{age:.1f}s' if age is not None else '?'
+            if self.air_info_table:
+                d=self.air_info.details(a)
+                flight=d.get('flight_number') or adsb_radar.callsign(a)
+                airline=d.get('airline') or '-'
+                line=f'{flight[:9]:9} {airline[:airline_width]:<{airline_width}} {(d.get("type_code") or "-")[:5]:5} {(d.get("route") or "-")[:9]:9} {age:>6} {str(field("alt_baro","altitude")):>7}'
+            else:
+                line=f"{str(field('hex'))[:7]:7} {str(field('flight')).strip()[:9]:9} {str(field('alt_baro','altitude')):>7}  {str(field('gs','speed')):>7}  {str(field('track')):>5}  {num('lat'):>7}  {num('lon'):>7}  {age:>4}"
+            self.put(11+i-start,3,line,adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
         if not aircraft: self.put(12,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
-        self.hint('M Radar  A Airport code  C Browse  ↑↓ Scroll  R Restart  Esc Home')
+        self.put(h-5,3,'~ inferred flight ID | Routes are database estimates | N online U database','muted')
+        self.hint('M Radar  I Info  T Table mode  ↑↓ Select  A Code  C Browse  R Restart')
+
+    def air_info_toggle(self):
+        if self.demo:
+            self.flash('Demo mode: no external aircraft lookups.'); return
+        if self.air_info_online:
+            self.air_info_online=False; self.air_info.status='Online lookups off'; return
+        if os.environ.get('HEXDB_API_KEY'):
+            prompt='HexDB sends hex/callsign only. Type YES to enable for this session'
+            expected='YES'
+        else:
+            prompt='HexDB private hobby use only (hexdb.io/terms). Type PRIVATE to enable'
+            expected='PRIVATE'
+        value=self.prompt(prompt,'')
+        if value is not None and value.upper()==expected:
+            self.air_info_online=True; self.air_info.status='HexDB online / cached'
+
+    def air_info_download(self):
+        if self.demo or self.air_info_db_busy: return
+        answer=self.prompt('Download/update local aircraft + airline databases? Type YES','')
+        if answer is None or answer.upper()!='YES': return
+        self.air_info_db_busy=True
+        def worker():
+            try:
+                count=aircraft_info.build_database()
+                self.air_info_queue.put(('db',count,None))
+            except Exception as exc:
+                self.air_info_queue.put(('db',0,type(exc).__name__))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def air_info_update(self):
+        while True:
+            try: event=self.air_info_queue.get_nowait()
+            except queue.Empty: break
+            if event[0]=='db':
+                _,count,error=event; self.air_info_db_busy=False
+                self.air_info.local.close()
+                self.flash('Aircraft database update failed: '+error if error else f'Aircraft database: {count:,} records')
+                continue
+            _,kind,ident,data,error,code=event
+            self.air_info.pending=None
+            if error:
+                self.air_info.store(kind,ident,{},ttl=300)
+                self.air_info.next_request=time.monotonic()+(86400 if code==403 else 60 if code==429 else 15)
+                if self.air_info_online: self.air_info.status='HexDB '+(f'HTTP {code}' if code else error)+' / backing off'
+            else:
+                self.air_info.store(kind,ident,data)
+                self.air_info.next_request=time.monotonic()+1.5
+                if self.air_info_online: self.air_info.status='HexDB online / cached'
+        if self.page not in ('adsb','airinfo') or self.b.mode!='adsb': return
+        tick=time.monotonic()
+        if tick-self.air_info_tick<1: return
+        self.air_info_tick=tick
+        rows=self.radar_snapshot()
+        if self.page=='airinfo' and self.air_info_current:
+            live=next((a for a in rows if a['hex']==self.air_info_current['hex']),None)
+            self.air_info_live=live is not None
+            if live: self.air_info_current=live
+        if not self.air_info_online or self.demo: return
+        # Prioritize the selected live aircraft, then the visible receiver list.
+        if self.page=='airinfo' and self.air_info_current:
+            rows=[self.air_info_current] if self.air_info_live else []
+        elif self.radar_view and not self.cfg['radar_aircraft_list']:
+            rows=[a for a in rows if a['hex']==self.radar_selected]
+        else:
+            rows=sorted(rows,key=lambda a:a['hex']!=self.radar_selected)
+        candidate=self.air_info.candidate(rows)
+        if self.page=='airinfo' and rows and not self.air_info.pending and tick>=self.air_info.next_request:
+            ident=aircraft_info.hex_id(rows[0].get('hex'))
+            if ident and self.air_info.get('aircraft',ident) is None: candidate=('aircraft',ident)
+        if candidate is None: return
+        kind,ident=candidate
+        self.air_info.pending=candidate
+        self.air_info.next_request=tick+1.5
+        key=os.environ.get('HEXDB_API_KEY')
+        def worker():
+            try: self.air_info_queue.put(('api',kind,ident,aircraft_info.api_lookup(kind,ident,key=key),None,None))
+            except Exception as exc:
+                self.air_info_queue.put(('api',kind,ident,{},type(exc).__name__,getattr(exc,'code',None)))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def air_info_open(self):
+        rows=self.radar_rows() if self.radar_view and not self.cfg['radar_aircraft_list'] else self.radar_snapshot()
+        if not rows: self.flash('No aircraft selected.'); return
+        index=adsb_radar.selected_index(rows,self.radar_selected)
+        self.air_info_current=rows[index]; self.air_info_live=True
+        self.radar_selected=rows[index]['hex']; self.page='airinfo'; self.air_info_tick=0
+
+    def air_info_page(self):
+        self.header('AIRCRAFT INFORMATION','Local telemetry | Aircraft database / estimated route')
+        a=self.air_info_current or {}; d=self.air_info.details(a)
+        def val(key): return str(d.get(key) or '-')
+        def rf(*keys):
+            return next((str(a[k]) for k in keys if a.get(k) is not None),'-')
+        h,w=self.s.getmaxyx()
+        self.put(6,3,f'{val("flight_number")} | Callsign {adsb_radar.callsign(a)} | ICAO {rf("hex")}','gold',True)
+        self.put(7,3,'Airline (callsign): '+val('airline')+' | Reg: '+val('registration'),'white')
+        self.put(8,3,'Type: '+val('type_code')+' | '+val('model'),'white')
+        self.put(9,3,'Manufacturer: '+val('manufacturer')+' | Year: '+val('year'),'white')
+        self.put(10,3,'Registered owner/operator: '+val('owner'),'white')
+        self.put(11,3,'Database: '+val('source')+' | '+self.air_info.status,'muted')
+        self.put(12,3,'ROUTE (unverified): '+val('route')+' | '+val('updated'),'gold',True)
+        self.put(13,3,'From '+val('origin')+' / To '+val('destination'),'muted')
+        self.put(14,3,'RECEIVER TELEMETRY / '+('LIVE' if self.air_info_live else 'LAST SNAPSHOT - NOT LIVE'),'gold',True)
+        self.put(15,3,f'Alt {rf("alt_baro","altitude")} ft | Speed {rf("gs","speed")} kt | Track {rf("track")}° | V/S {rf("baro_rate","geom_rate")} ft/min','white')
+        self.put(16,3,f'Lat {rf("lat")} | Lon {rf("lon")} | Squawk {rf("squawk")} | RSSI {rf("rssi")} dBFS','white')
+        self.put(17,3,f'Messages {rf("messages")} | Signal age {rf("seen")}s | Pos age {rf("seen_pos")}s','white')
+        if h>=26 and self.radar_center:
+            try:
+                distance,bearing=adsb_radar.relative(self.radar_center,(a.get('lat'),a.get('lon')))
+                self.put(18,3,f'From radar center: {distance:.1f} km / {bearing:.0f}° (reported position)','muted')
+            except (ValueError,TypeError,OverflowError): pass
+        self.put(h-5,3,'~ inferred flight ID | '+('Photo available: O' if d.get('photo') else 'Photo unavailable')+(' | DB updating' if self.air_info_db_busy else ''),'muted')
+        self.hint('N Online  U Download database  O Photo  R Refresh telemetry  Esc Back')
+
+    def air_info_key(self,k):
+        if k=='n': self.air_info_toggle()
+        elif k=='u': self.air_info_download()
+        elif k=='r': self.air_info_tick=0
+        elif k=='o':
+            d=self.air_info.details(self.air_info_current or {})
+            photo=d.get('photo')
+            if not photo or not shutil.which('xdg-open'): self.flash('No photo link or desktop browser available.'); return
+            try: subprocess.Popen(['xdg-open',photo],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+            except OSError as exc: self.flash(str(exc))
 
     def sat_load(self):
         self.sat_token+=1; token=self.sat_token
@@ -1413,15 +1553,21 @@ class App:
         if show_list:
             for y in range(8,map_bottom+1): self.put(y,24,'│','muted')
             self.put(8,3,f'TRACKED {len(aircraft)} / NEWEST','gold',True)
-            self.put(9,3,'CALLSIGN      AGE MAP','muted')
-            start,end=adsb_radar.sidebar_window(len(aircraft),index,map_bottom-10)
+            self.put(9,3,'FLIGHT    TYPE   AGE','muted')
+            capacity=max(1,(map_bottom-10)//2)
+            start,end=adsb_radar.sidebar_window(len(aircraft),index,capacity)
             for i,a in enumerate(aircraft[start:end],start):
-                age=a['signal_age']
+                age=a['signal_age']; d=self.air_info.details(a)
                 age_text=f'{age:.1f}s' if age is not None else '?'
                 mark='+' if a['hex'] in plotted else '-'
-                self.put(10+i-start,3,f'{adsb_radar.callsign(a):8} {age_text:>9} {mark}',adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
+                flight=d.get('flight_number') or adsb_radar.callsign(a)
+                first=f'{flight[:8]:8} {(d.get("type_code") or "-")[:4]:4} {age_text:>5} {mark}'
+                second=f'{(d.get("airline") or "-")[:11]:11} {(d.get("route") or "-")[:9]:9}'
+                y=10+2*(i-start); color=adsb_radar.altitude_color(a); chosen=a['hex']==self.radar_selected
+                self.put(y,3,first,color,False,chosen)
+                self.put(y+1,3,second,'muted',False,chosen)
             if not aircraft: self.put(10,3,'Waiting for signals','muted')
-            self.put(map_bottom,3,f'{start+1}-{end}/{len(aircraft)}  +map -off' if aircraft else '+ map / - not plotted','muted')
+            self.put(map_bottom,3,f'{start+1}-{end}/{len(aircraft)} +map -off' if aircraft else '+ map / - not plotted','muted')
         if legend:
             lx=w-24
             for y in range(8,map_bottom+1): self.put(y,lx-2,'│','muted')
@@ -1452,10 +1598,14 @@ class App:
             self.put(h-7,3,'No recent aircraft positions within this range.','muted')
             self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
         self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | T List | L Callsigns | V Legend | P Trail | E Logs','muted')
-        self.hint('M Table  A Code  C Browse  +/- Zoom  ↑↓ Select  Z Reset  R Restart')
+        self.hint('M Table I Info N Online A Code C Browse +/- Zoom ↑↓ Select Z Reset R Restart')
 
     def adsb_key(self,k):
         if k=='m': self.radar_view=not self.radar_view
+        elif k=='i': self.air_info_open()
+        elif k=='n': self.air_info_toggle()
+        elif k=='u': self.air_info_download()
+        elif k=='t' and not self.radar_view: self.air_info_table=not self.air_info_table
         elif k=='a':
             if self.air_busy: self.flash('A location lookup is already running.'); return
             code=self.prompt('Radar center: IATA / ICAO airport code (YYZ or CYYZ)','')
@@ -1483,7 +1633,11 @@ class App:
                 if rows:
                     index=adsb_radar.selected_index(rows,self.radar_selected)
                     self.radar_selected=rows[(index+step)%len(rows)]['hex']
-            else: self.offset=max(0,self.offset+step)
+            else:
+                rows=self.radar_snapshot()
+                if rows:
+                    index=adsb_radar.selected_index(rows,self.radar_selected)
+                    self.radar_selected=rows[(index+step)%len(rows)]['hex']
 
     def reset_scan(self):
         self.bins=[]; self.peaks=[]; self.scan_sel=0; self.sweeps=0; self.repeat=True; self.b.scan(self.band)
@@ -1624,7 +1778,7 @@ class App:
             self.header('SCAN BANDS','Select a ready-to-use frequency range.')
             for i,(name,lo,hi,step,mode) in enumerate(BANDS): self.put(7+i*2,3,f' {name:<18} {fmt(lo):>14} to {fmt(hi):<14} {mode}', 'select' if i==self.sel else 'white')
             self.hint('↑ ↓ Select   Enter Start scan   Esc Back')
-        else: {'home':self.home,'airband':self.air_page,'satellites':self.sat_page,'satgallery':self.sat_gallery_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
+        else: {'home':self.home,'airband':self.air_page,'satellites':self.sat_page,'satgallery':self.sat_gallery_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'airinfo':self.air_info_page,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
         self.s.refresh()
 
     def key(self,k):
@@ -1641,6 +1795,7 @@ class App:
                 if self.geo_path and not self.air_busy:
                     self.geo_path.pop(); self.geo_filter=''; self.geo_rebuild()
                 else: self.page=self.geo_return
+            elif self.page=='airinfo': self.page='adsb'
             elif self.page=='adsb' and self.radar_view:
                 self.radar_view=False
             elif self.page=='satgallery': self.page='satellites'
@@ -1678,6 +1833,7 @@ class App:
         elif self.page=='radio': self.radio_key(k)
         elif self.page=='scan': self.scan_key(k)
         elif self.page=='adsb': self.adsb_key(k)
+        elif self.page=='airinfo': self.air_info_key(k)
         elif self.page=='diag' and k=='t': self.log_return='diag'; self.test()
         elif self.page=='logs':
             if k==curses.KEY_UP: self.offset=max(0,self.offset-1)
@@ -1688,7 +1844,7 @@ class App:
             while self.running:
                 self.b.check()
                 self.b.update_metrics(); self.gain_update()
-                self.update_radar_history(); self.sat_update()
+                self.update_radar_history(); self.sat_update(); self.air_info_update()
                 self.air_update()
                 if self.next_tune and time.monotonic()>=self.next_tune: self.tune(self.radio_mode,self.hz)
                 if self.b.mode=='scan': self.scan_update()
@@ -1702,7 +1858,8 @@ class App:
         finally:
             try:
                 if self.sat_record: self.sat_finish()
-            finally: self.b.close()
+            finally:
+                self.air_info.local.close(); self.b.close()
 
 
 def main():
