@@ -1,5 +1,7 @@
 # Changelog
 
+- Channel maintenance: offer four active builds (main, main-testing, kitty-main, kitty-testing), with independent launchers and storage. Kitty development targets kitty-testing before promotion to kitty-main.
+
 ## Unreleased (main-testing)
 
 - Branch from stable 1.12.26.1 for GNOME/native development; use independent launcher and settings.
