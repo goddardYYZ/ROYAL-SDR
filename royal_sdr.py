@@ -970,6 +970,7 @@ class App:
 
     def sat_set_location(self,loc):
         self.sat_location=list(airband.coordinates(*loc))
+        self.b.stop(); self.sat_control=None
         self.cfg['satellite_location']=self.sat_location; self.save(); self.sat_load()
 
     def sat_update(self):
@@ -991,16 +992,17 @@ class App:
             if self.sat_control:
                 if self.b.mode not in ('satlisten','satcapture'):
                     self.sat_control=None
-                elif self.sat_position is not None:
+                elif self.sat_position is not None and self.sat_orbit is not None and self.sat_orbit.epoch_age()<=7:
                     try: self.sat_write_shift(self.sat_control)
                     except OSError as exc: self.sat_status='Doppler control failed: '+str(exc)
+                else: self.sat_status='Auto Doppler prediction unavailable; holding last correction'
             if self.sat_schedule:
                 now=dt.datetime.now(dt.timezone.utc)
                 seconds=satellites.scheduled_seconds(self.sat_schedule,now)
                 if seconds is not None:
                     self.sat_schedule=None
-                    if seconds>0: self.sat_start_capture(seconds)
-                    else: self.sat_status='Scheduled pass missed; arm another pass'
+                    if seconds>0 and self.sat_orbit and self.sat_orbit.epoch_age()<=7: self.sat_start_capture(seconds)
+                    else: self.sat_status='Scheduled pass missed or orbital data stale; arm again'
         if self.b.mode=='satlisten' and any(job.poll() is not None for job in self.b.jobs):
             self.b.fail('Satellite audio pipeline stopped; E shows logs')
             self.sat_control=None
@@ -1223,11 +1225,11 @@ class App:
             status='ARMED '+self.sat_schedule[0].strftime('%d %H:%M UTC')+' | S cancel'
         if self.sat_record:
             seconds=max(0,int(self.sat_record['deadline']-time.monotonic()))
-            status=f'RECORDING | {seconds}s remaining | R stop/save'
+            status=f'RECORDING | {seconds}s remaining | R stop/save'+(' | AUTO DOPPLER' if self.sat_control else '')
         self.put(h-7,3,status,'gold')
         self.put(h-6,3,'Last: '+str(self.sat_last['dir']) if self.sat_last else 'Recordings are saved locally; F changes nominal frequency.','muted')
         self.put(h-5,3,'L Location H Airband F Freq U Refresh A Auto Doppler X Tune E Logs','muted')
-        self.hint('↑↓ Preset Enter Listen R Record S Schedule D Decode G Gallery Space Stop')
+        self.hint('↑↓ Preset Enter Listen R Record S Arm D Decode G Gallery Space Stop')
 
     def sat_key(self,k):
         if self.sat_record:
