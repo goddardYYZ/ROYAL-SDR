@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Display aircraft distance in kilometers in the ADS-B table when a radar airport is selected, using the same calculation as distance sorting.
+
 - Remove redundant Flight column from the ADS-B table. Sort signals under 10 seconds by selected-airport distance or altitude without a center; retain age ordering for older signals and unchanged refresh speed.
 
 - Restore all original ADS-B table telemetry and message count alongside enriched aircraft data, using a responsive one- or two-line layout.
