@@ -198,7 +198,9 @@ for module in airband fm_stereo fm_iq adsb_radar release_info; do
     [[ -f "$target/$module.py" ]] || die "Missing application module: $module"
 done
 if [[ $branch == testing ]]; then
-    [[ -f "$target/satellites.py" ]] || die 'Missing satellite module.'
+    for module in satellites sat_doppler sat_sstv; do
+        [[ -f "$target/$module.py" ]] || die "Missing satellite module: $module"
+    done
 fi
 
 printf '\n[3/4] Checking installation...\n'
