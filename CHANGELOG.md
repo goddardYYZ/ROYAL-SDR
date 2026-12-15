@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Add aircraft information page, offline aircraft/airline database and opt-in HexDB enrichment; display flight ID, airline, type and estimated route in both ADS-B lists.
+
 - Add toggleable left-hand ADS-B aircraft list sorted by latest received message, including unpositioned and out-of-range aircraft, with linked selection and scrolling.
 
 - Add one-shot satellite pass recording, phase-continuous predicted Doppler correction, native PD120/PD180 SSTV-to-PNG decoding and a persistent local image gallery.
