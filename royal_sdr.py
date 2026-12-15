@@ -937,10 +937,10 @@ class App:
         self.radar_selected=aircraft[index]['hex'] if aircraft else None
         messages=self.radar_messages
         self.put(6,3,f'Aircraft: {len(aircraft)} | Messages: '+(f'{messages:,}' if messages is not None else '-')+' | Auto refresh','gold',True)
-        self.put(7,3,('Sort: <10s by airport distance' if self.radar_center is not None else 'Sort: <10s by altitude')+' | Older by age','muted')
+        self.put(7,3,(f'Sort: <10s by distance from {self.radar_label or "airport"}' if self.radar_center is not None else 'Sort: <10s by altitude')+' | Older by age','muted')
         self.put(8,3,self.air_info.status,'muted')
         h,w=self.s.getmaxyx()
-        columns=adsb_radar.table_columns(w)
+        columns=adsb_radar.table_columns(w,self.radar_center is not None)
         first=9+len(columns)+1
         count=max(1,(h-5-first)//len(columns))
         start,end=adsb_radar.sidebar_window(len(aircraft),index,count)
@@ -948,7 +948,7 @@ class App:
             self.put(9+j,3,adsb_radar.table_line(group),'muted')
         self.line(first-1)
         for i,a in enumerate(aircraft[start:end],start):
-            values=adsb_radar.table_values(a,self.air_info.details(a))
+            values=adsb_radar.table_values(a,self.air_info.details(a),self.radar_center)
             for j,group in enumerate(columns):
                 self.put(first+(i-start)*len(columns)+j,3,adsb_radar.table_line(group,values),
                          adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
