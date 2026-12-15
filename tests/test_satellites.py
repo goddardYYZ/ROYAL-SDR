@@ -55,6 +55,14 @@ class SatelliteTests(unittest.TestCase):
         self.assertIn("cu8",cmd)
         self.assertEqual(cmd[:3],["satdump","pipeline",sat.PIPELINES[0]])
 
+    def test_sky_projection(self):
+        self.assertEqual(sat.sky_cell(0,0,12,6),(0,-6))
+        self.assertEqual(sat.sky_cell(90,0,12,6),(12,0))
+        self.assertEqual(sat.sky_cell(180,0,12,6),(0,6))
+        self.assertEqual(sat.sky_cell(270,0,12,6),(-12,0))
+        self.assertEqual(sat.sky_cell(45,90,12,6),(0,0))
+        self.assertIsNone(sat.sky_cell(0,-1,12,6))
+
     def test_wav(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"raw"
