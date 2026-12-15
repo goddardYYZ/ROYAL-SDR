@@ -946,7 +946,7 @@ class App:
 
     def sat_load(self):
         self.sat_token+=1; token=self.sat_token
-        self.sat_orbit=None; self.sat_position=None; self.sat_passes=[]; self.sat_busy=False; self.sat_epoch=None
+        self.sat_orbit=None; self.sat_position=None; self.sat_passes=[]; self.sat_busy=False; self.sat_epoch=None; self.sat_tick=0
         if self.sat_location is None:
             self.sat_status='L: set observer coordinates / H: reuse Airband location'; return
         if self.demo:
@@ -1079,7 +1079,7 @@ class App:
             self.put(11,3,f'Element age: {self.sat_epoch:.1f} days'+(' | STALE > 7 days' if self.sat_epoch>7 else ''),'red' if self.sat_epoch>7 else 'muted')
         self.put(12,3,'UPCOMING PASSES (UTC, above 10°) / next 48 h','gold',True)
         passes=[p for p in self.sat_passes if p[2]>dt.datetime.now(dt.timezone.utc)]
-        for i,(rise,peak,end,el) in enumerate(passes[:max(0,h-19)]):
+        for i,(rise,peak,end,el) in enumerate(passes[:max(0,h-20)]):
             start=rise.strftime('%d %H:%M') if rise else 'in progress'
             self.put(13+i,3,f'{start:>11}  peak {peak:%H:%M}  end {end:%H:%M}  max {el:.0f}°','white')
         if not passes: self.put(13,3,'No predicted passes loaded' if not self.sat_orbit else 'No remaining passes; U recalculates','muted')
@@ -1099,6 +1099,8 @@ class App:
         if self.sat_decode:
             if k==' ': self.b.stop(); self.sat_decode=None; self.sat_status='Decode stopped; partial output retained'
             return
+        if self.sat_busy and k in (curses.KEY_UP,curses.KEY_DOWN,'l','h','u'):
+            self.flash('Orbital lookup in progress.'); return
         if k in (curses.KEY_UP,curses.KEY_DOWN):
             self.b.stop()
             self.sat_sel=(self.sat_sel+(-1 if k==curses.KEY_UP else 1))%len(satellites.PRESETS)
