@@ -1,5 +1,9 @@
 # Changelog
 
+## Installer / channel maintenance
+
+- Offer separate GNOME stable, GNOME testing and Kitty builds without changing stable receiver features.
+
 ## 1.12.26.1 - 2026-12-13
 
 - Promote the testing feature set to main. Make the interactive installer the primary installation method, with full dependency setup on both channels.
