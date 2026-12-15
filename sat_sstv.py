@@ -107,7 +107,10 @@ def frame(freq,start,code,rate=RATE):
         channels=[]
         for k in range(4):
             indices=np.rint(expected+(sync+porch+k*scan+pixel_times)*rate).astype(int)
-            if indices[0]<0 or indices[-1]>=len(freq): return None
+            # The demodulator and sync estimator can shift the last few pixels
+            # beyond the exact WAV end. Permit only a tiny timing tolerance.
+            if indices[0]<0 or indices[-1]>=len(freq)+round(.001*rate): return None
+            indices=np.minimum(indices,len(freq)-1)
             values=np.clip((freq[indices]-1500)*255/800,0,255)
             channels.append(values)
         y0,cr,cb,y1=channels
