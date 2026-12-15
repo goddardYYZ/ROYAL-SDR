@@ -71,18 +71,24 @@ class SignalTests(unittest.TestCase):
         self.assertAlmostEqual(np.argmax(spectrum)*48000/4320,1000,delta=12)
 
     def test_native_pd120_wav(self):
+        self.check_native_wav(95)
+
+    def test_native_pd180_wav(self):
+        self.check_native_wav(96)
+
+    def check_native_wav(self,code):
         import numpy as np
         rate=sstv.RATE
-        code=95
+        name,width,height,scan=sstv.MODES[code]
         parts=[(1900,.30),(1200,.01),(1900,.30),(1200,.03)]
         bits=[(code>>i)&1 for i in range(7)]
         bits.append(sum(bits)%2)
         parts.extend((1100 if bit else 1300,.03) for bit in bits)
         parts.append((1200,.03))
         # A 640 x 496 image, four constant channels per line pair.
-        for _ in range(248):
-            parts.extend([(1200,.02),(1500,.00208),(1900,.1216),
-                          (1900,.1216),(1900,.1216),(2100,.1216)])
+        for _ in range(height//2):
+            parts.extend([(1200,.02),(1500,.00208),(1900,scan),
+                          (1900,scan),(1900,scan),(2100,scan)])
         total=0.; previous=0; arrays=[]
         for tone,seconds in parts:
             total+=seconds*rate
@@ -97,12 +103,17 @@ class SignalTests(unittest.TestCase):
             with wave.open(str(p),"wb") as f:
                 f.setnchannels(1); f.setsampwidth(2); f.setframerate(rate); f.writeframes(audio.tobytes())
             self.assertEqual(sstv.decode(p,output),1)
-            image=(output/"PD120-01.png").read_bytes()
+            image=(output/(name+"-01.png")).read_bytes()
             self.assertEqual(image[:8],b"\x89PNG\r\n\x1a\n")
-            self.assertEqual(int.from_bytes(image[16:20],"big"),640)
-            self.assertEqual(int.from_bytes(image[20:24],"big"),496)
+            self.assertEqual(int.from_bytes(image[16:20],"big"),width)
+            self.assertEqual(int.from_bytes(image[20:24],"big"),height)
+            import zlib
+            size=int.from_bytes(image[33:37],"big")
+            pixels=np.frombuffer(zlib.decompress(image[41:41+size]),dtype=np.uint8).reshape(height,1+width*3)
+            self.assertAlmostEqual(float(np.median(pixels[0::2,1:])),127,delta=10)
+            self.assertAlmostEqual(float(np.median(pixels[1::2,1:])),191,delta=10)
         # Truncated transmission should not produce a complete image.
-        self.assertIsNone(sstv.frame(freq[:rate*10],round(.91*rate),95))
+        self.assertIsNone(sstv.frame(freq[:rate*10],round(.91*rate),code))
 
 
 if __name__=="__main__":
