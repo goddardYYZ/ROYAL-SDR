@@ -28,7 +28,7 @@ import time
 
 from release_info import VERSION, namespace
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / namespace() / 'settings.json'
-DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True, radar_trails=False, satellite_location=None, satellite_auto_doppler=False)
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True, radar_trails=False, radar_aircraft_list=False, satellite_location=None, satellite_auto_doppler=False)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
@@ -69,7 +69,7 @@ def load_config():
         d['fm_deemphasis'] = 50 if d['fm_deemphasis']==50 else 75
         d['fm_blend'] = d['fm_blend'] if d['fm_blend'] in (25,50,75,100) else 50
         d['fm_width'] = d['fm_width'] if d['fm_width'] in fm_iq.WIDTHS else 200
-        for k in ('radar_callsigns','radar_legend','radar_trails','satellite_auto_doppler'):
+        for k in ('radar_callsigns','radar_legend','radar_trails','radar_aircraft_list','satellite_auto_doppler'):
             d[k] = d[k] if isinstance(d[k],bool) else DEFAULTS[k]
         try: d['satellite_location']=list(airband.coordinates(*d['satellite_location'])) if d['satellite_location'] is not None else None
         except (ValueError,TypeError,OverflowError): d['satellite_location']=None
@@ -1335,8 +1335,8 @@ class App:
         if isinstance(aircraft,list):
             self.radar_history.update(aircraft,tick,age)
 
-    def radar_rows(self):
-        if self.radar_center is None or not self.b.mode: return []
+    def radar_snapshot(self):
+        if self.b.mode!='adsb': return []
         data=self.b.aircraft()
         if not isinstance(data,dict): return []
         # Do not plot a stale decoder snapshot even if its embedded ages look fresh.
@@ -1346,7 +1346,13 @@ class App:
             try:
                 if time.time()-(self.b.adsdir/'aircraft.json').stat().st_mtime>60: return []
             except OSError: return []
-        return adsb_radar.visible(data.get('aircraft') or [],self.radar_center,self.radar_range)
+        aircraft=data.get('aircraft')
+        return adsb_radar.recent_aircraft(aircraft) if isinstance(aircraft,list) else []
+
+    def radar_rows(self,aircraft=None):
+        if self.radar_center is None: return []
+        if aircraft is None: aircraft=self.radar_snapshot()
+        return adsb_radar.visible(aircraft,self.radar_center,self.radar_range)
 
     def radar_page(self):
         self.header('AIR TRAFFIC / RADAR','1090 MHz | North up | Local reported positions only')
@@ -1356,17 +1362,22 @@ class App:
             self.put(10,3,'Example: YYZ or CYYZ. The receiver continues collecting locally.','muted')
             self.hint('A Airport code  C Browse  M Table  R Restart  Esc Back')
             return
-        rows=self.radar_rows()
-        index=adsb_radar.selected_index(rows,self.radar_selected)
-        selected=rows[index] if rows else None
-        self.radar_selected=selected['hex'] if selected else None
+        aircraft=self.radar_snapshot()
+        rows=self.radar_rows(aircraft)
+        show_list=self.cfg['radar_aircraft_list']
+        choices=aircraft if show_list else rows
+        index=adsb_radar.selected_index(choices,self.radar_selected)
+        active=choices[index] if choices else None
+        self.radar_selected=active['hex'] if active else None
+        plotted={a['hex']:a for a in rows}
+        selected=plotted.get(self.radar_selected)
         h,w=self.s.getmaxyx()
         self.put(7,3,f'{self.radar_label} | Radius {self.radar_range} km | {len(rows)} positioned aircraft','gold',True)
         # The legend occupies a sidebar, preserving map height on small terminals.
         legend=self.cfg['radar_legend']
         labels=self.cfg['radar_callsigns']
-        map_right=w-27 if legend else w-4
-        map_left=3; map_top=9; map_bottom=h-8
+        map_left,map_right=adsb_radar.map_bounds(w,show_list,legend)
+        map_top=9; map_bottom=h-8
         ry=max(2,min((map_bottom-map_top)//2,(map_right-map_left)//4)); rx=2*ry
         cx=(map_left+map_right)//2; cy=(map_top+map_bottom)//2
         cells=adsb_radar.ring_cells(rx,ry)
@@ -1399,6 +1410,18 @@ class App:
             placed=adsb_radar.label_positions(label_points,reserved,(map_left,8,map_right,map_bottom))
             for x,y,label,color in placed: self.put(y,x,label,color)
             shown=len(placed)
+        if show_list:
+            for y in range(8,map_bottom+1): self.put(y,24,'│','muted')
+            self.put(8,3,f'TRACKED {len(aircraft)} / NEWEST','gold',True)
+            self.put(9,3,'CALLSIGN      AGE MAP','muted')
+            start,end=adsb_radar.sidebar_window(len(aircraft),index,map_bottom-10)
+            for i,a in enumerate(aircraft[start:end],start):
+                age=a['signal_age']
+                age_text=f'{age:.1f}s' if age is not None else '?'
+                mark='+' if a['hex'] in plotted else '-'
+                self.put(10+i-start,3,f'{adsb_radar.callsign(a):8} {age_text:>9} {mark}',adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
+            if not aircraft: self.put(10,3,'Waiting for signals','muted')
+            self.put(map_bottom,3,f'{start+1}-{end}/{len(aircraft)}  +map -off' if aircraft else '+ map / - not plotted','muted')
         if legend:
             lx=w-24
             for y in range(8,map_bottom+1): self.put(y,lx-2,'│','muted')
@@ -1411,19 +1434,24 @@ class App:
             if not all(color in self.colors for color,_ in adsb_radar.ALTITUDE_LEGEND):
                 self.put(8,lx,'ALTITUDE (no colors)','muted',True)
         label_status=f'Callsigns ON {shown}/{len(rows)}' if labels else 'Callsigns OFF'
-        trail_status='Selected trail ON (10 min)' if self.cfg['radar_trails'] else 'Trails OFF'
-        self.put(6,3,label_status+' | '+trail_status,'muted')
+        trail_status='Trail ON (10 min)' if self.cfg['radar_trails'] else 'Trail OFF'
+        self.put(6,3,label_status+' | '+trail_status+' | List '+('ON' if show_list else 'OFF'),'muted')
         if self.radar_pending: self.put(6,3,'Looking up airport...','gold')
         if selected:
             a=selected
             call=adsb_radar.callsign(a)
-            self.put(h-7,3,f'{index+1}/{len(rows)} {call} [{a["hex"]}]  {a["distance"]:.1f} km / {a["bearing"]:.0f} deg','gold')
+            self.put(h-7,3,f'{index+1}/{len(choices)} {call} [{a["hex"]}]  {a["distance"]:.1f} km / {a["bearing"]:.0f} deg','gold')
             alt=a.get('alt_baro',a.get('altitude','-')); speed=a.get('gs',a.get('speed','-'))
             self.put(h-6,3,f'Alt {alt} ft | Speed {speed} kt | Track {a.get("track","-")} | Pos age {a["position_age"]:.0f}s','white')
+        elif active:
+            age=active['signal_age']
+            self.put(h-7,3,f'{index+1}/{len(choices)} {adsb_radar.callsign(active)} [{active["hex"]}] | Not plotted','gold')
+            alt=active.get('alt_baro',active.get('altitude','-')); speed=active.get('gs',active.get('speed','-'))
+            self.put(h-6,3,f'Alt {alt} ft | Speed {speed} kt | Signal age '+(f'{age:.1f}s' if age is not None else '?')+' | No recent in-range position','white')
         else:
             self.put(h-7,3,'No recent aircraft positions within this range.','muted')
             self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
-        self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | L Callsigns | V Legend | P Trail | E Logs','muted')
+        self.put(h-5,3,f'Rings {self.radar_range/2:g}/{self.radar_range} km | T List | L Callsigns | V Legend | P Trail | E Logs','muted')
         self.hint('M Table  A Code  C Browse  +/- Zoom  ↑↓ Select  Z Reset  R Restart')
 
     def adsb_key(self,k):
@@ -1436,6 +1464,8 @@ class App:
                 except ValueError as exc: self.flash(str(exc))
         elif k=='c': self.geo_open(return_page='adsb')
         elif k=='r': self.restart_adsb()
+        elif k=='t' and self.radar_view:
+            self.cfg['radar_aircraft_list']=not self.cfg['radar_aircraft_list']; self.save()
         elif k=='p' and self.radar_view:
             self.cfg['radar_trails']=not self.cfg['radar_trails']; self.save()
         elif k=='l' and self.radar_view:
@@ -1449,7 +1479,7 @@ class App:
         elif k in (curses.KEY_UP,curses.KEY_DOWN):
             step=-1 if k==curses.KEY_UP else 1
             if self.radar_view:
-                rows=self.radar_rows()
+                rows=self.radar_snapshot() if self.cfg['radar_aircraft_list'] else self.radar_rows()
                 if rows:
                     index=adsb_radar.selected_index(rows,self.radar_selected)
                     self.radar_selected=rows[(index+step)%len(rows)]['hex']
