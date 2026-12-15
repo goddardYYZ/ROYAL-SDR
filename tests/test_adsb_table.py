@@ -19,6 +19,44 @@ class CombinedTableTests(unittest.TestCase):
                 self.assertLessEqual(len(radar.table_line(group,{name:"X"*200 for name in expected})),width-4)
             self.assertEqual(len(groups),2 if width<100 else 1)
 
+    def test_conditional_distance_columns(self):
+        for width in (78,99,100,108,109,120,160,240):
+            for enabled in (False,True):
+                groups=radar.table_columns(width,enabled)
+                labels={label for group in groups for label,_ in group}
+                self.assertEqual("DIST(km)" in labels,enabled)
+                self.assertEqual(len(groups),2 if width<(109 if enabled else 100) else 1)
+                for group in groups:
+                    self.assertLessEqual(len(radar.table_line(group)),width-4)
+        a=dict(hex="abc123",lat=0,lon=1,seen=2)
+        self.assertEqual(radar.table_values(a,{},(0,0))["DIST(km)"],"111.2")
+        self.assertNotIn("DIST(km)",radar.table_values(a,{}))
+        self.assertEqual(radar.table_values(dict(a,seen_pos=60),{},(0,0))["DIST(km)"],"-")
+        self.assertEqual(radar.table_values(dict(a,lat=None),{},(0,0))["DIST(km)"],"-")
+        self.assertEqual(radar.table_values(dict(a,lon=0),{},(0,0))["DIST(km)"],"0.0")
+
+    def test_airport_distance_render(self):
+        for width in (78,160):
+            app=App.__new__(App)
+            app.s=SimpleNamespace(getmaxyx=lambda:(24,width))
+            app.radar_view=False; app.radar_center=(0,0); app.radar_label="TEST"
+            app.radar_selected="abc123"; app.radar_messages=1
+            app.header=Mock(); app.hint=Mock(); app.line=Mock(); app.put=Mock()
+            app.air_info=Mock(status="Online lookups off")
+            app.air_info.details.return_value={}
+            app.radar_snapshot=lambda:[dict(hex="abc123",flight="TEST1",lat=0,lon=1,seen=1,signal_age=1)]
+            app.adsb()
+            text=" ".join(call.args[2] for call in app.put.call_args_list)
+            self.assertIn("DIST(km)",text)
+            self.assertIn("111.2",text)
+            self.assertIn("distance from TEST",text)
+            app.radar_center=None
+            app.put.reset_mock()
+            app.adsb()
+            text=" ".join(call.args[2] for call in app.put.call_args_list)
+            self.assertNotIn("DIST(km)",text)
+            self.assertNotIn("111.2",text)
+
     def test_values(self):
         a=dict(hex="c01234",flight="ACA123 ",alt_baro=35000,gs=482,
                track=285,lat=43.682,lon=-79.631,signal_age=.2)
