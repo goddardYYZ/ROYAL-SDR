@@ -1,5 +1,7 @@
 # Changelog
 
+- Channel maintenance: offer four active builds (main, main-testing, kitty-main, kitty-testing), with independent launchers and storage. Kitty development targets kitty-testing before promotion to kitty-main.
+
 ## Installer / channel maintenance
 
 - Offer separate GNOME stable, GNOME testing and Kitty builds without changing stable receiver features.
