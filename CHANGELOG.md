@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Add an off-by-default bottom-right native Kitty aircraft preview in ADS-B table and radar views, with adaptive layout, debounced selected-aircraft lookup, attribution and shared full-photo viewer (F).
+
 - Install Kitty for testing desktop use and automatically launch ROYAL SDR in it, preserving current-terminal CLI, SSH, headless and multiplexer behavior without changing system defaults.
 
 - Add on-demand aircraft thumbnail viewer with native Kitty/Sixel graphics, Planespotters-first lookup, opt-in HexDB fallback, photographer attribution and optional Pillow support.
