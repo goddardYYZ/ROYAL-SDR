@@ -87,9 +87,9 @@ def planespotters(ident,fetch=None):
     if not isinstance(obj,dict) or not isinstance(obj.get("photos"),list): raise ValueError("Invalid Planespotters response")
     for item in obj["photos"][:10]:
         if not isinstance(item,dict): continue
-        thumb=item.get("thumbnail")
-        if not isinstance(thumb,dict): continue
-        url=thumb.get("src"); link=item.get("link")
+        thumbs=[item.get('thumbnail_large'),item.get('thumbnail')]
+        url=next((t.get('src') for t in thumbs if isinstance(t,dict) and safe_url(t.get('src'),('plnspttrs.net','planespotters.net'))),None)
+        link=item.get('link')
         credit=aircraft_info.clean(item.get("photographer"))
         if not credit or not safe_url(link,("planespotters.net",)) or not safe_url(url,("plnspttrs.net","planespotters.net")):
             continue
@@ -191,10 +191,9 @@ def sixel_bytes(image):
         out.append(("#{};2;{};{};{}".format(color,*[round(v*100/255) for v in rgb])).encode())
     for y in range(0,h,6):
         band=pixels[y*w:min(y+6,h)*w]
-        for color in sorted(set(band)):
-            line=bytearray(w)
-            for i,p in enumerate(band):
-                if p==color: line[i%w]|=1<<(i//w)
+        lines={color:bytearray(w) for color in set(band)}
+        for i,p in enumerate(band): lines[p][i%w]|=1<<(i//w)
+        for color,line in sorted(lines.items()):
             chars=bytes(v+63 for v in line).rstrip(b"?")
             out.extend([("#{}".format(color)).encode(),chars,b"$"])
         if y+6<h: out.append(b"-")
