@@ -78,6 +78,49 @@ def sidebar_window(total,index,capacity):
     return start,min(total,start+capacity)
 
 
+def table_columns(width):
+    """Fit all identity and telemetry fields, using two lines on narrow screens."""
+    telemetry=(("ICAO",7),("CALLSIGN",8),("ALT(ft)",7),("SPD(kt)",7),
+               ("TRACK",5),("LAT",8),("LON",9),("AGE",6))
+    identity=(("FLIGHT",9),("AIRLINE",24),("TYPE",5),("ROUTE",9))
+    if width>=115:
+        airline_width=min(40,max(12,width-103))
+        identity=(("FLIGHT",9),("AIRLINE",airline_width),("TYPE",5),("ROUTE",9))
+        return (telemetry[:2]+identity+telemetry[2:],)
+    return (identity,telemetry)
+
+
+def table_values(a,details):
+    def field(*keys):
+        for k in keys:
+            if a.get(k) is not None:
+                return str(a[k])
+        return "-"
+    def coord(k):
+        value=number(a.get(k))
+        return f"{value:.3f}" if value is not None else "-"
+    age=number(a.get("signal_age",a.get("seen")))
+    return {"ICAO":field("hex"),"CALLSIGN":callsign(a),
+            "FLIGHT":details.get("flight_number") or callsign(a),
+            "AIRLINE":details.get("airline") or "-",
+            "TYPE":details.get("type_code") or "-","ROUTE":details.get("route") or "-",
+            "ALT(ft)":field("alt_baro","altitude"),"SPD(kt)":field("gs","speed"),
+            "TRACK":field("track"),"LAT":coord("lat"),"LON":coord("lon"),
+            "AGE":f"{age:.1f}s" if age is not None else "?"}
+
+
+def table_line(columns,values=None):
+    """Bound each field independently so long values cannot hide other columns."""
+    numeric={"ALT(ft)","SPD(kt)","TRACK","LAT","LON","AGE"}
+    parts=[]
+    for label,width in columns:
+        value=label if values is None else str(values.get(label,"-"))
+        value="".join(c if 32<=ord(c)<127 else " " for c in value)
+        value=value[:width]
+        parts.append(value.rjust(width) if label in numeric else value.ljust(width))
+    return " ".join(parts)
+
+
 def map_bounds(width,aircraft_list,legend):
     """Reserve independent sidebars at all supported widths (78+ columns)."""
     return (min(42,26+max(0,width-90)//2) if aircraft_list else 3,width-27 if legend else width-4)
