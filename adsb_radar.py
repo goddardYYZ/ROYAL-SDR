@@ -53,6 +53,36 @@ def visible(aircraft, center, radius):
     return sorted(rows,key=lambda a:(a["distance"],str(a["hex"])))
 
 
+def recent_aircraft(aircraft):
+    """All currently tracked aircraft, newest message first (not position age)."""
+    by_id={}
+    for a in aircraft:
+        if not isinstance(a,dict) or not isinstance(a.get("hex"),str) or not a["hex"]:
+            continue
+        raw=a.get("seen")
+        age=number(raw) if not isinstance(raw,bool) else None
+        if age is not None and not 0<=age<60:
+            continue
+        row=dict(a,signal_age=age)
+        key=(age if age is not None else math.inf,a["hex"])
+        old=by_id.get(a["hex"])
+        if old is None or key[0]<(old["signal_age"] if old["signal_age"] is not None else math.inf):
+            by_id[a["hex"]]=row
+    return sorted(by_id.values(),key=lambda a:(a["signal_age"] if a["signal_age"] is not None else math.inf,a["hex"]))
+
+
+def sidebar_window(total,index,capacity):
+    """Show the newest entries first; scroll only enough to expose selection."""
+    capacity=max(1,capacity)
+    start=min(max(0,index-capacity+1),max(0,total-capacity))
+    return start,min(total,start+capacity)
+
+
+def map_bounds(width,aircraft_list,legend):
+    """Reserve independent sidebars at all supported widths (78+ columns)."""
+    return (26 if aircraft_list else 3,width-27 if legend else width-4)
+
+
 def plot_cell(distance,bearing,radius,rx,ry):
     angle=math.radians(bearing)
     return round(rx*distance/radius*math.sin(angle)), -round(ry*distance/radius*math.cos(angle))
