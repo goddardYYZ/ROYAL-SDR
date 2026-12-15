@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Add toggleable left-hand ADS-B aircraft list sorted by latest received message, including unpositioned and out-of-range aircraft, with linked selection and scrolling.
+
 - Add one-shot satellite pass recording, phase-continuous predicted Doppler correction, native PD120/PD180 SSTV-to-PNG decoding and a persistent local image gallery.
 
 - Add receive-only Satellites menu with cached orbital data, observer location, azimuth/elevation/range, pass predictions, Doppler guidance, ISS/SO-50/Meteor presets, WAV and IQ capture, and optional SatDump LRPT decoding.
