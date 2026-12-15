@@ -176,6 +176,14 @@ if ! has gpsd || ! has cgps; then
     fi
 
 if [[ $branch == testing ]]; then
+    if ! python3 -c 'from PIL import Image' >/dev/null 2>&1; then
+        if ask 'Install optional Pillow for native aircraft photo rendering?'; then
+            if ! sudo apt-get install -y python3-pil; then
+                warn 'Pillow unavailable; native aircraft photo viewer disabled.'
+                partial=1
+            fi
+        fi
+    fi
     if ! python3 -c 'import skyfield, sgp4.omm' >/dev/null 2>&1; then
         if ask 'Install optional Skyfield orbital tracking for Satellites?'; then
             if ! sudo apt-get install -y python3-skyfield; then
@@ -204,7 +212,7 @@ if [[ $branch == testing ]]; then
 fi
 
 if [[ $branch == testing ]]; then
-    [[ -f "$target/aircraft_info.py" ]] || die 'Missing aircraft information module.'
+    [[ -f "$target/aircraft_info.py" && -f "$target/aircraft_photo.py" ]] || die 'Missing aircraft information/photo module.'
     if ask 'Download/update optional offline aircraft and airline database?'; then
         if ! ROYAL_SDR_CHANNEL="$branch" python3 "$target/aircraft_info.py" --download; then
             warn 'Aircraft database unavailable; receiver still works.'
