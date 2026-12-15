@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (testing)
+
+- Add toggleable, altitude-colored ADS-B position trails with ten-minute bounded session history, gap-aware rendering and moving demo aircraft.
+
 ## 1.12.26.1 - 2026-12-13
 
 - Promote the testing feature set to main. Make the interactive installer the primary installation method, with full dependency setup on both channels.
