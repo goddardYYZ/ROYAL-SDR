@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 
 from release_info import VERSION, namespace
 
@@ -99,27 +100,57 @@ def wifi_fix():
         raise RuntimeError("Wi-Fi scan failed. Check that Wi-Fi is enabled.") from exc
     points = wifi_access_points(scan.stdout)
     if len(points) < 2:
-        raise RuntimeError("Not enough usable Wi-Fi access points.")
+        raise RuntimeError(f"Only {len(points)} usable Wi-Fi APs; need at least 2.")
     body = json.dumps({"wifiAccessPoints": points, "considerIp": False,
                        "fallbacks": {"ipf": False, "lacf": False}}).encode("utf-8")
     request = Request(WIFI_URL, data=body, headers={
         "Content-Type": "application/json", "User-Agent": "Royal-SDR/" + VERSION
     }, method="POST")
+    count=len(points)
     try:
         with urlopen(request, timeout=12) as response:
             payload = response.read(65537)
-        if len(payload) > 65536:
-            raise ValueError("Oversize response")
+    except HTTPError as exc:
+        # Report status only, never request identifiers or response contents.
+        if exc.code == 404:
+            reason = f"No beaconDB match for {count} APs (HTTP 404)."
+        elif exc.code == 429:
+            reason = "beaconDB rate limit (HTTP 429). Retry later."
+        elif exc.code == 400:
+            reason = "beaconDB rejected request (HTTP 400)."
+        elif 500 <= exc.code < 600:
+            reason = f"beaconDB server error (HTTP {exc.code}). Retry later."
+        else:
+            reason = f"beaconDB HTTP {exc.code}."
+        raise RuntimeError(reason) from exc
+    except (TimeoutError, socket.timeout) as exc:
+        raise RuntimeError("beaconDB request timed out. Check internet.") from exc
+    except URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            raise RuntimeError("beaconDB request timed out. Check internet.") from exc
+        raise RuntimeError("beaconDB connection failed. Check DNS, TLS or internet.") from exc
+    except OSError as exc:
+        raise RuntimeError("beaconDB connection failed. Check internet.") from exc
+    if len(payload) > 65536:
+        raise RuntimeError("beaconDB response exceeded size limit.")
+    try:
         result = json.loads(payload)
-        if result.get("fallback"):
-            raise ValueError("Non-Wi-Fi fallback")
+        if not isinstance(result, dict):
+            raise ValueError("Invalid response")
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError("beaconDB returned invalid JSON.") from exc
+    if result.get("fallback"):
+        raise RuntimeError("beaconDB returned a fallback, not a Wi-Fi fix.")
+    try:
         loc = coordinates(result["location"]["lat"], result["location"]["lng"])
         accuracy = float(result["accuracy"])
-        if not math.isfinite(accuracy) or not 0 < accuracy <= 10000:
-            raise ValueError("Unusable accuracy")
-        return loc, accuracy
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
-        raise RuntimeError("No usable Wi-Fi fix from beaconDB. Check internet or use L.") from exc
+        if not math.isfinite(accuracy) or accuracy <= 0:
+            raise ValueError("Invalid accuracy")
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise RuntimeError("beaconDB returned invalid or missing location data.") from exc
+    if accuracy > 10000:
+        raise RuntimeError(f"beaconDB fix too coarse ({accuracy/1000:.1f} km; max 10 km).")
+    return loc, accuracy
 
 
 def automatic_fix(allow_wifi=False, wifi_only=False, progress=None):
