@@ -4,12 +4,14 @@ import argparse
 import array
 import csv
 import curses
+import datetime as dt
 import json
 import math
 import os
 import queue
 import airband
 import adsb_radar
+import satellites
 import fm_stereo
 import fm_iq
 from pathlib import Path
@@ -24,13 +26,13 @@ import time
 
 from release_info import VERSION, namespace
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / namespace() / 'settings.json'
-DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True, radar_trails=False)
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True, radar_trails=False, satellite_location=None)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
           ('VHF amateur',144_000_000,148_000_000,12_500,'NFM'),
           ('UHF amateur',430_000_000,450_000_000,25_000,'NFM') ]
-MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table and radar'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test'),('Airband','Airport lookup and nearby voice frequencies')]
+MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table and radar'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test'),('Airband','Airport lookup and nearby voice frequencies'),('Satellites','Pass predictions, radio and image capture')]
 
 
 def frequency(value, unit='MHz'):
@@ -67,6 +69,8 @@ def load_config():
         d['fm_width'] = d['fm_width'] if d['fm_width'] in fm_iq.WIDTHS else 200
         for k in ('radar_callsigns','radar_legend','radar_trails'):
             d[k] = d[k] if isinstance(d[k],bool) else DEFAULTS[k]
+        try: d['satellite_location']=list(airband.coordinates(*d['satellite_location'])) if d['satellite_location'] is not None else None
+        except (ValueError,TypeError,OverflowError): d['satellite_location']=None
         for k in ('fm_iq','fm_adaptive'): d[k] = d[k] if isinstance(d[k],bool) else True
         for k in ('fm','am'): d[k] = frequency(d[k],'Hz')
         d['favorites'] = [x for x in d['favorites'] if isinstance(x,dict) and x.get('mode') in ('FM','AM','NFM') and isinstance(x.get('hz'),int) and 100_000 <= x['hz'] <= 1_766_000_000 and isinstance(x.get('name'),str)]
@@ -404,6 +408,9 @@ class App:
         self.fm_analyzer=False; self.gain_trial=None
         self.geo_return='airband'; self.radar_view=False; self.radar_center=None; self.radar_label=''; self.radar_range=50; self.radar_selected=None; self.radar_pending=False; self.radar_token=0
         self.radar_history=adsb_radar.TrailHistory(); self.radar_sample_at=0
+        self.sat_sel=0; self.sat_location=self.cfg['satellite_location']; self.sat_hz=satellites.PRESETS[0][2]
+        self.sat_orbit=None; self.sat_passes=[]; self.sat_epoch=None; self.sat_status='Set observer location with L'; self.sat_busy=False; self.sat_token=0; self.sat_queue=queue.Queue()
+        self.sat_position=None; self.sat_tick=0; self.sat_record=None; self.sat_last=None; self.sat_decode=None
         self.colors={}; self.setup()
 
     def setup(self):
@@ -493,13 +500,13 @@ class App:
             except curses.error: pass
 
     def home(self):
-        self.header('CONTROL CENTER','One receiver. Five ways to explore the spectrum.')
+        self.header('CONTROL CENTER','One receiver. Six ways to explore the spectrum.')
         h,w=self.s.getmaxyx()
         for i,(title,sub) in enumerate(MENU):
-            y=7+i*2
+            y=7+i*(2 if h>=28 else 1)
             self.put(y,3,f' {i+1}  {title:<21}', 'select' if self.sel==i else 'gold',True)
             self.put(y,min(30,w//2),sub,'white')
-        self.hint('↑ ↓ Navigate   Enter Open   1–7 Shortcut   Q Quit')
+        self.hint('↑ ↓ Navigate   Enter Open   1–8 Shortcut   Q Quit')
 
     def enter(self,index):
         self.b.stop(); self.b.error=''; self.offset=0; self.next_tune=0; self.from_scan=False; self.from_airband=False
@@ -515,7 +522,14 @@ class App:
             self.page='airband'
             if self.demo and self.air_location is None and not self.air_busy: self.air_lookup(use_gps=True)
 
+        elif index==7:
+            self.page='satellites'
+            if self.demo and self.sat_location is None: self.sat_location=(43.68,-79.63)
+            self.sat_load()
+
     def go_home(self):
+        if self.sat_record: self.sat_finish()
+        self.sat_token+=1; self.sat_busy=False; self.sat_decode=None
         self.radar_token+=1; self.radar_pending=False
         self.radar_history.clear(); self.radar_sample_at=0
         self.b.stop(); self.b.error=''; self.next_tune=0; self.page='home'; self.sel=0; self.from_airband=False
@@ -930,6 +944,194 @@ class App:
         if not aircraft: self.put(12,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
         self.hint('M Radar  A Airport code  C Browse  ↑↓ Scroll  R Restart  Esc Home')
 
+    def sat_load(self):
+        self.sat_token+=1; token=self.sat_token
+        self.sat_orbit=None; self.sat_position=None; self.sat_passes=[]; self.sat_busy=False; self.sat_epoch=None
+        if self.sat_location is None:
+            self.sat_status='L: set observer coordinates / H: reuse Airband location'; return
+        if self.demo:
+            self.sat_status='SIMULATED motion only; no real pass prediction'; return
+        if not satellites.available():
+            self.sat_status='Install python3-skyfield (installer update/repair) for tracking'; return
+        self.sat_busy=True; self.sat_status='Loading cached orbital elements and calculating passes...'
+        norad=satellites.PRESETS[self.sat_sel][1]; location=tuple(self.sat_location)
+        def worker():
+            try:
+                fields,_,warning=satellites.elements(norad)
+                orbit=satellites.Orbit(fields,location)
+                self.sat_queue.put((token,orbit,orbit.passes(),orbit.epoch_age(),warning))
+            except Exception as exc:
+                self.sat_queue.put((token,None,[],None,str(exc)))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def sat_set_location(self,loc):
+        self.sat_location=list(airband.coordinates(*loc))
+        self.cfg['satellite_location']=self.sat_location; self.save(); self.sat_load()
+
+    def sat_update(self):
+        while True:
+            try: token,orbit,passes,epoch,error=self.sat_queue.get_nowait()
+            except queue.Empty: break
+            if token!=self.sat_token: continue
+            self.sat_busy=False; self.sat_orbit=orbit; self.sat_passes=passes; self.sat_epoch=epoch
+            self.sat_status=(error or 'CelesTrak orbital data / predicted, not live RF') if orbit else 'Tracking failed: '+error
+            self.sat_tick=0
+        tick=time.monotonic()
+        if self.page=='satellites' and tick-self.sat_tick>=1:
+            self.sat_tick=tick
+            try:
+                if self.demo: self.sat_position=satellites.demo_position(tick)
+                elif self.sat_orbit: self.sat_position=self.sat_orbit.position()
+            except Exception as exc:
+                self.sat_position=None; self.sat_status='Prediction failed: '+str(exc)
+        if self.sat_record:
+            job=self.sat_record['job']
+            if job.poll() is not None or tick>=self.sat_record['deadline']:
+                self.sat_finish()
+        if self.sat_decode and self.sat_decode.poll() is not None:
+            code=self.sat_decode.returncode; self.sat_decode=None; self.b.stop()
+            self.sat_status='SatDump finished; inspect images in capture folder' if code==0 else 'SatDump failed; E shows logs'
+
+    def sat_capture(self):
+        if self.sat_record:
+            self.sat_finish(); return
+        if self.sat_decode: self.flash('Decoding in progress.'); return
+        if self.demo: self.flash('Demo mode does not record RF.'); return
+        kind=satellites.PRESETS[self.sat_sel][3]
+        value=self.prompt('Record duration in seconds (1-1200)', '600')
+        if value is None: return
+        try:
+            seconds=int(value)
+            if not 1<=seconds<=satellites.MAX_SECONDS: raise ValueError('Choose 1-1200 seconds')
+            root=satellites.CAPTURES; root.mkdir(parents=True,exist_ok=True)
+            need=satellites.capture_bytes(kind,seconds)
+            if shutil.disk_usage(root).free<need+100_000_000: raise ValueError('Insufficient disk space')
+            answer=self.prompt(f'Record {need/1e6:.0f} MB at {self.sat_hz/1e6:.5f} MHz? Type YES','')
+            if answer is None or answer.upper()!='YES': return
+            directory=satellites.capture_directory()
+            path=directory/('signal.cu8' if kind=='LRPT' else 'audio.pcm')
+            args=satellites.capture_command(self.sat_hz,kind,seconds,self.b.common(),path)
+            if not shutil.which(args[0]): raise ValueError('Install rtl-sdr')
+            self.b.begin('satcapture')
+            job=self.b.spawn(args)
+            self.sat_record=dict(job=job,kind=kind,path=path,dir=directory,started=time.time(),
+                                 deadline=time.monotonic()+seconds,hz=self.sat_hz)
+            self.sat_status='Recording; R stops and saves. Do not unplug receiver.'
+        except (ValueError,OSError) as exc:
+            self.b.stop(); self.sat_status='Capture failed: '+str(exc)
+
+    def sat_finish(self):
+        record=self.sat_record
+        if not record: return
+        self.sat_record=None
+        code=record['job'].poll()
+        self.b.stop()
+        try:
+            raw=record['path']
+            if not raw.exists() or raw.stat().st_size<2:
+                raise ValueError('No received samples; see E logs')
+            if record['kind']!='LRPT':
+                out=satellites.pcm_to_wav(raw,record['dir']/'audio.wav')
+                raw.unlink(); record['path']=out
+            info=dict(frequency_hz=record['hz'],kind=record['kind'],started_utc=record['started'],
+                      sample_rate=satellites.IQ_RATE if record['kind']=='LRPT' else satellites.AUDIO_RATE,
+                      format='cu8' if record['kind']=='LRPT' else 'WAV PCM16 mono',
+                      decoder_exit=code)
+            satellites.atomic_json(record['dir']/'capture.json',info)
+            self.sat_last=record
+            self.sat_status=('Partial capture saved: ' if code not in (0,None) else 'Capture saved: ')+str(record['dir'])
+        except (ValueError,OSError) as exc: self.sat_status='Capture failed: '+str(exc)
+
+    def sat_decode_last(self):
+        if self.sat_record or self.sat_decode: return
+        if not self.sat_last or self.sat_last['kind']!='LRPT':
+            self.flash('Record an LRPT pass first; SSTV audio uses QSSTV or another decoder.'); return
+        if not shutil.which('satdump'):
+            self.flash('Install SatDump separately; the IQ file is saved for offline processing.'); return
+        rate=self.prompt('LRPT symbol rate: 72 or 80 (verify broadcast)','72')
+        if rate not in ('72','80'): return
+        record=self.sat_last
+        output=record['dir']/('decoded-'+rate)
+        if output.exists():
+            self.flash('Output folder already exists. Move it before decoding again.'); return
+        try:
+            self.b.begin('satdecode')
+            self.sat_decode=self.b.spawn(satellites.decode_command(record['path'],output,
+                satellites.PIPELINES[rate=='80'],record['started']))
+            self.sat_status='Decoding with SatDump; E shows logs'
+        except OSError as exc:
+            self.b.stop(); self.sat_status='Decode failed: '+str(exc)
+
+    def sat_page(self):
+        self.header('SATELLITES / RECEIVE','Pass predictions | FM voice / packet / SSTV | Meteor LRPT')
+        h,w=self.s.getmaxyx(); name,norad,_,kind,note=satellites.PRESETS[self.sat_sel]
+        location='not set' if self.sat_location is None else '{:.4f}, {:.4f}'.format(*self.sat_location)
+        self.put(6,3,'Observer: '+location+' | L edit / H Airband','muted')
+        self.put(7,3,f'{self.sat_sel+1}/{len(satellites.PRESETS)} {name}  [NORAD {norad}]','gold',True)
+        self.put(8,3,f'{self.sat_hz/1e6:.5f} MHz | {kind} | {note}','white')
+        p=self.sat_position
+        if p:
+            az,el,dist,rate=p; shift=satellites.doppler(self.sat_hz,rate)
+            self.put(9,3,f'Az {az:5.1f}°  El {el:+5.1f}°  Range {dist:.0f} km  '+('ABOVE HORIZON' if el>=0 else 'BELOW HORIZON'),'green' if el>=0 else 'muted')
+            self.put(10,3,f'Doppler {shift:+d} Hz | Suggested tune {(self.sat_hz+shift)/1e6:.6f} MHz (manual)','gold')
+        else: self.put(9,3,'No orbital prediction yet. Tracking is optional.','muted')
+        if self.sat_epoch is not None:
+            self.put(11,3,f'Element age: {self.sat_epoch:.1f} days'+(' | STALE > 7 days' if self.sat_epoch>7 else ''),'red' if self.sat_epoch>7 else 'muted')
+        self.put(12,3,'UPCOMING PASSES (UTC, above 10°) / next 48 h','gold',True)
+        passes=[p for p in self.sat_passes if p[2]>dt.datetime.now(dt.timezone.utc)]
+        for i,(rise,peak,end,el) in enumerate(passes[:max(0,h-19)]):
+            start=rise.strftime('%d %H:%M') if rise else 'in progress'
+            self.put(13+i,3,f'{start:>11}  peak {peak:%H:%M}  end {end:%H:%M}  max {el:.0f}°','white')
+        if not passes: self.put(13,3,'No predicted passes loaded' if not self.sat_orbit else 'No remaining passes; U recalculates','muted')
+        status=self.sat_status
+        if self.sat_record:
+            seconds=max(0,int(self.sat_record['deadline']-time.monotonic()))
+            status=f'RECORDING | {seconds}s remaining | R stop/save'
+        self.put(h-7,3,status,'gold')
+        self.put(h-6,3,'Last: '+str(self.sat_last['dir']) if self.sat_last else 'Recordings are saved locally; F changes nominal frequency.','muted')
+        self.put(h-5,3,'L Location  H Airband  F Frequency  U Refresh  E Logs  X Doppler tune','muted')
+        self.hint('↑↓ Preset  Enter Listen  R Record/Stop  D Decode LRPT  Space Stop  Esc Home')
+
+    def sat_key(self,k):
+        if self.sat_record:
+            if k in ('r',' '): self.sat_finish()
+            return
+        if self.sat_decode:
+            if k==' ': self.b.stop(); self.sat_decode=None; self.sat_status='Decode stopped; partial output retained'
+            return
+        if k in (curses.KEY_UP,curses.KEY_DOWN):
+            self.b.stop()
+            self.sat_sel=(self.sat_sel+(-1 if k==curses.KEY_UP else 1))%len(satellites.PRESETS)
+            self.sat_hz=satellites.PRESETS[self.sat_sel][2]; self.sat_load()
+        elif k=='l':
+            default=','.join(map(str,self.sat_location)) if self.sat_location else ''
+            value=self.prompt('Observer latitude,longitude (saved locally)',default)
+            if value is not None:
+                try: self.sat_set_location(value.split(','))
+                except (ValueError,TypeError,OverflowError): self.flash('Enter valid decimal latitude,longitude')
+        elif k=='h':
+            if self.air_location is None: self.flash('Set a location in Airband first.')
+            else: self.sat_set_location(self.air_location)
+        elif k=='u': self.sat_load()
+        elif k=='f':
+            value=self.prompt('Nominal downlink in MHz',self.sat_hz/1e6)
+            if value is not None:
+                try:
+                    hz=frequency(value)
+                    if hz<24_000_000: raise ValueError('Use a VHF/UHF downlink')
+                    self.b.stop(); self.sat_hz=hz
+                except (ValueError,OverflowError) as exc: self.flash(str(exc))
+        elif k in ('\n','\r',curses.KEY_ENTER,'x'):
+            if satellites.PRESETS[self.sat_sel][3]=='LRPT':
+                self.flash('Digital LRPT: use R to record IQ, then D to decode.'); return
+            if k=='x' and self.sat_position is None:
+                self.flash('No Doppler prediction.'); return
+            hz=self.sat_hz+(satellites.doppler(self.sat_hz,self.sat_position[3]) if k=='x' else 0)
+            self.b.audio('NFM',hz); self.sat_status=f'Listening {hz/1e6:.6f} MHz | X retunes for current Doppler'
+        elif k=='r': self.sat_capture()
+        elif k=='d': self.sat_decode_last()
+        elif k==' ': self.b.stop(); self.sat_status='Receiver stopped'
+
     def set_radar_airport(self,airport):
         self.radar_center=adsb_radar.position(airport['lat'],airport['lon'])
         self.radar_label=airport['code']+(' / '+airport['iata'] if airport.get('iata') else '')
@@ -1234,7 +1436,7 @@ class App:
             self.header('SCAN BANDS','Select a ready-to-use frequency range.')
             for i,(name,lo,hi,step,mode) in enumerate(BANDS): self.put(7+i*2,3,f' {name:<18} {fmt(lo):>14} to {fmt(hi):<14} {mode}', 'select' if i==self.sel else 'white')
             self.hint('↑ ↓ Select   Enter Start scan   Esc Back')
-        else: {'home':self.home,'airband':self.air_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
+        else: {'home':self.home,'airband':self.air_page,'satellites':self.sat_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
         self.s.refresh()
 
     def key(self,k):
@@ -1262,14 +1464,14 @@ class App:
             elif self.page=='logs': self.page=getattr(self,'log_return','diag'); self.offset=0
             else: self.go_home()
             return
-        if k=='e' and self.page in ('radio','adsb','scan','diag'):
+        if k=='e' and self.page in ('radio','adsb','scan','diag','satellites'):
             self.log_return=self.page; self.page='logs'; self.offset=0; return
         enter=k in ('\n','\r',curses.KEY_ENTER)
         if self.page in ('home','settings','bands','favorites'):
             n={'home':len(MENU),'settings':5,'bands':len(BANDS),'favorites':len(self.cfg['favorites'])}[self.page]
             if k==curses.KEY_UP: self.sel=max(0,self.sel-1)
             elif k==curses.KEY_DOWN: self.sel=min(max(0,n-1),self.sel+1)
-            elif self.page=='home' and isinstance(k,str) and k in '1234567': self.enter(int(k)-1)
+            elif self.page=='home' and isinstance(k,str) and k in '12345678': self.enter(int(k)-1)
             elif enter and n:
                 if self.page=='home': self.enter(self.sel)
                 elif self.page=='settings': self.settings_key()
@@ -1280,6 +1482,7 @@ class App:
                     self.air_label=x['name']; self.tune(x['mode'],x['hz'])
             elif self.page=='favorites' and k=='d' and n:
                 del self.cfg['favorites'][self.sel]; self.sel=max(0,min(self.sel,n-2)); self.save(); self.flash('Station deleted.')
+        elif self.page=='satellites': self.sat_key(k)
         elif self.page=='airband': self.air_key(k)
         elif self.page=='airgeo': self.geo_key(k)
         elif self.page=='radio': self.radio_key(k)
@@ -1295,7 +1498,7 @@ class App:
             while self.running:
                 self.b.check()
                 self.b.update_metrics(); self.gain_update()
-                self.update_radar_history()
+                self.update_radar_history(); self.sat_update()
                 self.air_update()
                 if self.next_tune and time.monotonic()>=self.next_tune: self.tune(self.radio_mode,self.hz)
                 if self.b.mode=='scan': self.scan_update()
@@ -1306,7 +1509,10 @@ class App:
                     if k in ('q','Q','\x1b'): break
                     continue
                 self.key(k)
-        finally: self.b.close()
+        finally:
+            try:
+                if self.sat_record: self.sat_finish()
+            finally: self.b.close()
 
 
 def main():
