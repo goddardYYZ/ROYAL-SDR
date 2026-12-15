@@ -71,8 +71,44 @@ def recent_aircraft(aircraft):
     return sorted(by_id.values(),key=lambda a:(a["signal_age"] if a["signal_age"] is not None else math.inf,a["hex"]))
 
 
+FRESH_SIGNAL_SECONDS = 10
+
+
+def priority_aircraft(rows, center=None):
+    """Fresh signals by distance (or altitude); older signals by message age.
+
+    Unknown/stale positions or altitudes sort last within the fresh group.
+    ICAO identity, not sub-second signal age, breaks fresh-group ties.
+    """
+    def metric(a):
+        if center is not None:
+            age=number(a.get("seen_pos",a.get("seen")))
+            if age is None or not 0<=age<60:
+                return math.inf
+            try:
+                return relative(center,(a.get("lat"),a.get("lon")))[0]
+            except (ValueError,TypeError,OverflowError):
+                return math.inf
+        for field in ("alt_baro","altitude"):
+            raw=a.get(field)
+            if isinstance(raw,str) and raw.strip().lower()=="ground":
+                return -math.inf
+            value=number(raw) if not isinstance(raw,bool) else None
+            if value is not None:
+                return value
+        return math.inf
+
+    def key(a):
+        age=number(a.get("signal_age",a.get("seen")))
+        ident=str(a.get("hex",""))
+        if age is not None and 0<=age<FRESH_SIGNAL_SECONDS:
+            return (0,metric(a),ident)
+        return (1,age if age is not None and age>=0 else math.inf,ident)
+    return sorted(rows,key=key)
+
+
 def sidebar_window(total,index,capacity):
-    """Show the newest entries first; scroll only enough to expose selection."""
+    """Show the first entries in priority order; scroll to expose selection."""
     capacity=max(1,capacity)
     start=min(max(0,index-capacity+1),max(0,total-capacity))
     return start,min(total,start+capacity)
@@ -80,13 +116,12 @@ def sidebar_window(total,index,capacity):
 
 def table_columns(width):
     """Fit all identity and telemetry fields, using two lines on narrow screens."""
-    telemetry=(("ICAO",7),("CALLSIGN",8),("ALT(ft)",7),("SPD(kt)",7),
-               ("TRACK",5),("LAT",8),("LON",9),("AGE",6))
-    identity=(("FLIGHT",9),("AIRLINE",24),("TYPE",5),("ROUTE",9))
-    if width>=115:
-        airline_width=min(40,max(12,width-103))
-        identity=(("FLIGHT",9),("AIRLINE",airline_width),("TYPE",5),("ROUTE",9))
-        return (telemetry[:2]+identity+telemetry[2:],)
+    telemetry=(("ALT(ft)",7),("SPD(kt)",7),("TRACK",5),("LAT",8),("LON",9),("AGE",6))
+    identity=(("ICAO",7),("CALLSIGN",8),("AIRLINE",24),("TYPE",5),("ROUTE",9))
+    if width>=100:
+        airline_width=min(40,width-85)
+        identity=(("ICAO",7),("CALLSIGN",8),("AIRLINE",airline_width),("TYPE",5),("ROUTE",9))
+        return (identity+telemetry,)
     return (identity,telemetry)
 
 
@@ -101,7 +136,6 @@ def table_values(a,details):
         return f"{value:.3f}" if value is not None else "-"
     age=number(a.get("signal_age",a.get("seen")))
     return {"ICAO":field("hex"),"CALLSIGN":callsign(a),
-            "FLIGHT":details.get("flight_number") or callsign(a),
             "AIRLINE":details.get("airline") or "-",
             "TYPE":details.get("type_code") or "-","ROUTE":details.get("route") or "-",
             "ALT(ft)":field("alt_baro","altitude"),"SPD(kt)":field("gs","speed"),
