@@ -183,3 +183,12 @@ def decode_command(raw,out,pipeline,started):
     if pipeline not in PIPELINES: raise ValueError("Unknown LRPT pipeline")
     return ["satdump","pipeline",pipeline,"baseband",str(raw),str(out),
             "--samplerate",str(IQ_RATE),"--baseband_format","cu8","--start_timestamp",str(int(started))]
+
+
+def sky_cell(azimuth,elevation,rx,ry):
+    """North-up polar sky plot, zenith at center, horizon at edge."""
+    if not (math.isfinite(azimuth) and math.isfinite(elevation) and 0<=elevation<=90):
+        return None
+    angle=math.radians(azimuth)
+    radius=1-elevation/90
+    return round(rx*radius*math.sin(angle)), -round(ry*radius*math.cos(angle))
