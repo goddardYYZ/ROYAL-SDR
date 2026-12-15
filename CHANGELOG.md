@@ -4,6 +4,8 @@
 
 ## Unreleased (main-testing)
 
+- Port Antenna Lab from kitty-testing: three fixed-gain receive-only spectrum sweeps, local named profiles, compatible trace comparisons, CSV export, and offline calibrated 50-ohm Touchstone S11 imports. Accessible from menu 8, with no Kitty dependency.
+
 - Branch from stable 1.12.26.1 for GNOME/native development; use independent launcher and settings.
 
 ## 1.12.26.1 - 2026-12-13
