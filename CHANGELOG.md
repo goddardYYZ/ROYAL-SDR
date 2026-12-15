@@ -1,8 +1,8 @@
 # Changelog
 
-> Legacy branch retained; active Kitty work continues in `kitty-main`.
+- Channel maintenance: offer four active builds (main, main-testing, kitty-main, kitty-testing), with independent launchers and storage. Kitty development targets kitty-testing before promotion to kitty-main.
 
-## Unreleased (testing)
+## Unreleased (kitty-testing)
 
 - Add an off-by-default bottom-right native Kitty aircraft preview in ADS-B table and radar views, with adaptive layout, debounced selected-aircraft lookup, attribution and shared full-photo viewer (F).
 
