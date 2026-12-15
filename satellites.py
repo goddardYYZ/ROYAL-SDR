@@ -192,3 +192,52 @@ def sky_cell(azimuth,elevation,rx,ry):
     angle=math.radians(azimuth)
     radius=1-elevation/90
     return round(rx*radius*math.sin(angle)), -round(ry*radius*math.cos(angle))
+
+
+def pass_window(item,now,lead=30,tail=15):
+    """A one-shot capture window for a predicted pass, bounded to MAX_SECONDS."""
+    rise,peak,end,elevation=item
+    start=(rise-dt.timedelta(seconds=lead)) if rise else now
+    stop=end+dt.timedelta(seconds=tail)
+    if end<=now or stop<=start or (stop-max(start,now)).total_seconds()>MAX_SECONDS:
+        raise ValueError("Pass is expired or exceeds the capture duration limit")
+    return start,stop
+
+
+def scheduled_seconds(window,now):
+    start,stop=window
+    if now<start: return None
+    return max(0,min(MAX_SECONDS,math.ceil((stop-now).total_seconds())))
+
+
+def image_gallery(root=CAPTURES,limit=500):
+    """List local received images only; do not follow links outside captures."""
+    root=Path(root)
+    if not root.is_dir(): return []
+    images=[]
+    for parent,dirs,files in os.walk(root,followlinks=False):
+        dirs[:]=[name for name in dirs if not (Path(parent)/name).is_symlink()]
+        for name in files:
+            path=Path(parent)/name
+            if path.suffix.lower() not in (".png",".jpg",".jpeg",".bmp",".webp") or path.is_symlink(): continue
+            try:
+                if path.is_file(): images.append((path.stat().st_mtime,path))
+            except OSError: continue
+    images.sort(key=lambda item:(item[0],str(item[1])),reverse=True)
+    return [path for _,path in images[:limit]]
+
+
+def latest_capture(root=CAPTURES):
+    root=Path(root)
+    if not root.is_dir(): return None
+    for directory in sorted(root.iterdir(),reverse=True):
+        if directory.is_symlink() or not directory.is_dir(): continue
+        try:
+            info=json.loads((directory/"capture.json").read_text())
+            kind=info["kind"]
+            if kind not in ("FM","LRPT"): continue
+            path=directory/("signal.cu8" if kind=="LRPT" else "audio.wav")
+            if path.is_symlink() or not path.is_file(): continue
+            return dict(kind=kind,path=path,dir=directory,started=float(info["started_utc"]),hz=int(info["frequency_hz"]))
+        except (OSError,ValueError,KeyError,TypeError): continue
+    return None
