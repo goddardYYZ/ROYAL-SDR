@@ -1069,12 +1069,12 @@ class App:
         self.put(15,3,f'Alt {rf("alt_baro","altitude")} ft | Speed {rf("gs","speed")} kt | Track {rf("track")}° | V/S {rf("baro_rate","geom_rate")} ft/min','white')
         self.put(16,3,f'Lat {rf("lat")} | Lon {rf("lon")} | Squawk {rf("squawk")} | RSSI {rf("rssi")} dBFS','white')
         self.put(17,3,f'Messages {rf("messages")} | Signal age {rf("seen")}s | Pos age {rf("seen_pos")}s','white')
-        if h>=26 and self.radar_center:
+        if self.radar_center:
             try:
                 distance,bearing=adsb_radar.relative(self.radar_center,(a.get('lat'),a.get('lon')))
-                self.put(18,3,f'From radar center: {distance:.1f} km / {bearing:.0f}° (reported position)','muted')
+                self.put(18,3,f'From center: {distance:.1f} km / {bearing:.0f}° | Category {rf("category")}','muted')
             except (ValueError,TypeError,OverflowError): pass
-        self.put(h-5,3,'~ inferred flight ID | '+('Photo available: O' if d.get('photo') else 'Photo unavailable')+(' | DB updating' if self.air_info_db_busy else ''),'muted')
+        self.put(h-5,3,'~ inferred flight ID | '+('O Photo / '+(d.get('photographer') or 'credit on provider page') if d.get('photo') else 'Photo unavailable')+(' | DB updating' if self.air_info_db_busy else ''),'muted')
         self.hint('N Online  U Download database  O Photo  R Refresh telemetry  Esc Back')
 
     def air_info_key(self,k):
@@ -1551,7 +1551,8 @@ class App:
             for x,y,label,color in placed: self.put(y,x,label,color)
             shown=len(placed)
         if show_list:
-            for y in range(8,map_bottom+1): self.put(y,24,'│','muted')
+            divider=map_left-2; airline_width=divider-13
+            for y in range(8,map_bottom+1): self.put(y,divider,'│','muted')
             self.put(8,3,f'TRACKED {len(aircraft)} / NEWEST','gold',True)
             self.put(9,3,'FLIGHT    TYPE   AGE','muted')
             capacity=max(1,(map_bottom-10)//2)
@@ -1562,7 +1563,7 @@ class App:
                 mark='+' if a['hex'] in plotted else '-'
                 flight=d.get('flight_number') or adsb_radar.callsign(a)
                 first=f'{flight[:8]:8} {(d.get("type_code") or "-")[:4]:4} {age_text:>5} {mark}'
-                second=f'{(d.get("airline") or "-")[:11]:11} {(d.get("route") or "-")[:9]:9}'
+                second=f'{(d.get("airline") or "-")[:airline_width]:<{airline_width}} {(d.get("route") or "-")[:9]:9}'
                 y=10+2*(i-start); color=adsb_radar.altitude_color(a); chosen=a['hex']==self.radar_selected
                 self.put(y,3,first,color,False,chosen)
                 self.put(y+1,3,second,'muted',False,chosen)
@@ -1581,7 +1582,7 @@ class App:
                 self.put(8,lx,'ALTITUDE (no colors)','muted',True)
         label_status=f'Callsigns ON {shown}/{len(rows)}' if labels else 'Callsigns OFF'
         trail_status='Trail ON (10 min)' if self.cfg['radar_trails'] else 'Trail OFF'
-        self.put(6,3,label_status+' | '+trail_status+' | List '+('ON' if show_list else 'OFF'),'muted')
+        self.put(6,3,label_status+' | '+trail_status+' | List '+('ON' if show_list else 'OFF')+' | Net '+('ON' if getattr(self,'air_info_online',False) else 'OFF'),'muted')
         if self.radar_pending: self.put(6,3,'Looking up airport...','gold')
         if selected:
             a=selected
