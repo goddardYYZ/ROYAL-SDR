@@ -7,6 +7,7 @@ CHANNELS = {
     "main": "royal-sdr",
     "main-testing": "royal-sdr-main-testing",
     "kitty-main": "royal-sdr-kitty",
+    "kitty-testing": "royal-sdr-kitty-testing",
     "testing": "royal-sdr-testing",  # legacy checkout
 }
 
