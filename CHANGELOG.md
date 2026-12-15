@@ -4,6 +4,8 @@
 
 ## Unreleased (kitty-testing)
 
+- Add Antenna Lab: three fixed-gain receive-only spectrum sweeps, local named profiles, compatible trace comparisons, CSV export, and offline calibrated 50-ohm Touchstone S11 imports.
+
 - Add an off-by-default bottom-right native Kitty aircraft preview in ADS-B table and radar views, with adaptive layout, debounced selected-aircraft lookup, attribution and shared full-photo viewer (F).
 
 - Install Kitty for testing desktop use and automatically launch ROYAL SDR in it, preserving current-terminal CLI, SSH, headless and multiplexer behavior without changing system defaults.

@@ -4,7 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-1.12.26.1-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) [![Tests](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml/badge.svg?branch=kitty-testing)](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml?query=branch%3Akitty-testing)
 
-**One receiver. Six ways to explore the spectrum.**
+**One receiver. Seven ways to explore the spectrum.**
 
 ROYAL SDR is a black-and-gold, keyboard-driven Linux terminal application for USB RTL-SDR receivers. Receive-only, local processing, no account required.
 
@@ -68,6 +68,7 @@ On a local interactive desktop, `royal-sdr-kitty-testing` automatically opens Ki
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
 | Satellites (testing) | Orbital tracking, upcoming passes, FM reception, SSTV audio and LRPT IQ capture |
 | Airband | Worldwide airport-code and geographic lookup, GPSD, Wi-Fi or manual location |
+| Antenna Lab (testing) | Fixed-gain reception profiles, comparison, CSV export and calibrated S11 import |
 
 Python 3.8+ with curses; optional NumPy/SciPy for IQ FM. One receiver mode at a time. Airport data are downloaded on first use and cached for offline lookup.
 
@@ -88,7 +89,20 @@ Install `dump1090-mutability` if available, or a compatible RTL-enabled readsb f
 
 ## Controls
 
-Home: Up/Down, Enter, or shortcuts 1–8. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
+Home: Up/Down, Enter, or shortcuts 1–9. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
+
+### Antenna Lab (testing)
+
+Open **9**. No extra hardware is needed for reception profiling. Connect the antenna to the RTL-SDR, keep the receiver gain fixed and press **S** to take three `rtl_power` sweeps. Each frequency bin is reported as the median of the three sweeps. Use **B** for preset ranges (FM, airband, 2m, weather, 70cm, ADS-B vicinity or broad VHF/UHF), **R** for a custom 24–1766 MHz range and **G** for manual tuner gain (default 20 dB, rounded by the tuner to a supported gain). The requested bin width is not necessarily the exact FFT spacing. Actual coverage depends on your dongle. Broad scans can take several minutes. Space cancels without discarding a previous result; Esc returns home and releases the receiver.
+
+- **N** saves the active profile under an antenna/position name; **L** loads a saved test.
+- **C** selects a compatible saved reference, overlays its trace and reports the median observed power change for reception scans. Comparisons require the same actual frequency grid and requested receiver settings (device index, gain, PPM, scan settings); use the same physical dongle, antenna position/polarization, cable, location and similar time/conditions. **F** places a frequency marker on the nearest measured bin (e.g. 1090 MHz), including the current vs reference reading; **X** clears the reference and marker.
+- **E** exports raw frequency/power observations or imported S11 readings to CSV. Files are stored under `${XDG_DATA_HOME:-$HOME/.local/share}/royal-sdr-kitty-testing/antenna-lab/`. Demo mode uses synthetic reception and S11 data (I displays a synthetic S11 profile), and only saves profiles in memory; real file import and export are disabled.
+- **I** imports a local, calibrated NanoVNA (or other VNA) Touchstone 1.x `.s1p` export, with header e.g. `# MHz S RI R 50` (RI, MA or DB supported; 50 ohms only). Display the minimum measured SWR, return loss, impedance, sampled contiguous SWR <= 2 interval around that minimum and approximate reactance-zero crossings. The app does not control the NanoVNA over USB or calibrate it. Calibrate at the antenna connection plane and disconnect the antenna from the radio before using a VNA. Do not transmit into the RTL-SDR or VNA. Files with invalid/non-passive-limit values are rejected; use an appropriate calibrated sweep.
+
+**Reception scan limitations:** ambient signal strength and noise, local propagation, tuner frequency response, gain and interference all affect the result. The strongest observed bin is **not** the antenna's tuned frequency, antenna gain, calibrated dBm or SWR. Compare known, consistent signal sources at identical settings; a median increase across a band is not proof of better reception (it could be interference). A VNA is needed for direct complex impedance measurements; a calibrated noise source and RF bridge could support scalar return-loss measurements in a future version. Even low SWR does not prove radiating efficiency.
+
+The terminal graph preserves strong reception peaks or S11 match dips when compressing bins for display. The sample grid and full values are retained in JSON and CSV. Hardware reception and analyzer imports still need physical validation.
 
 ### FM / AM / NFM radio
 
