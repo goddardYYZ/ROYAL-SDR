@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Add receive-only Satellites menu with cached orbital data, observer location, azimuth/elevation/range, pass predictions, Doppler guidance, ISS/SO-50/Meteor presets, WAV and IQ capture, and optional SatDump LRPT decoding.
+
 - Add toggleable, altitude-colored ADS-B position trails with ten-minute bounded session history, gap-aware rendering and moving demo aircraft. Only the highlighted aircraft's trail is displayed to reduce clutter.
 
 ## 1.12.26.1 - 2026-12-13
