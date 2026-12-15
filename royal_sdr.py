@@ -12,6 +12,8 @@ import queue
 import airband
 import adsb_radar
 import satellites
+import sat_doppler
+import sat_sstv
 import fm_stereo
 import fm_iq
 from pathlib import Path
@@ -26,7 +28,7 @@ import time
 
 from release_info import VERSION, namespace
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / namespace() / 'settings.json'
-DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True, radar_trails=False, satellite_location=None)
+DEFAULTS = dict(device=0, gain='auto', ppm=0, hf='native', volume=60, fm=99_900_000, am=680_000, favorites=[], fm_stereo=True, fm_deemphasis=75, fm_blend=50, fm_iq=True, fm_width=200, fm_adaptive=True, radar_callsigns=False, radar_legend=True, radar_trails=False, satellite_location=None, satellite_auto_doppler=False)
 BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Airband',118_000_000,137_000_000,25_000,'AM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
@@ -67,7 +69,7 @@ def load_config():
         d['fm_deemphasis'] = 50 if d['fm_deemphasis']==50 else 75
         d['fm_blend'] = d['fm_blend'] if d['fm_blend'] in (25,50,75,100) else 50
         d['fm_width'] = d['fm_width'] if d['fm_width'] in fm_iq.WIDTHS else 200
-        for k in ('radar_callsigns','radar_legend','radar_trails'):
+        for k in ('radar_callsigns','radar_legend','radar_trails','satellite_auto_doppler'):
             d[k] = d[k] if isinstance(d[k],bool) else DEFAULTS[k]
         try: d['satellite_location']=list(airband.coordinates(*d['satellite_location'])) if d['satellite_location'] is not None else None
         except (ValueError,TypeError,OverflowError): d['satellite_location']=None
@@ -411,6 +413,7 @@ class App:
         self.sat_sel=0; self.sat_location=self.cfg['satellite_location']; self.sat_hz=satellites.PRESETS[0][2]
         self.sat_orbit=None; self.sat_passes=[]; self.sat_epoch=None; self.sat_status='Set observer location with L'; self.sat_busy=False; self.sat_token=0; self.sat_queue=queue.Queue()
         self.sat_position=None; self.sat_tick=0; self.sat_record=None; self.sat_last=None; self.sat_decode=None
+        self.sat_schedule=None; self.sat_control=None; self.sat_decode_kind=''; self.sat_gallery=[]; self.sat_gallery_sel=0
         self.colors={}; self.setup()
 
     def setup(self):
@@ -524,12 +527,13 @@ class App:
 
         elif index==7:
             self.page='satellites'
+            if not self.demo and self.sat_last is None: self.sat_last=satellites.latest_capture()
             if self.demo and self.sat_location is None: self.sat_location=(43.68,-79.63)
             self.sat_load()
 
     def go_home(self):
         if self.sat_record: self.sat_finish()
-        self.sat_token+=1; self.sat_busy=False; self.sat_decode=None
+        self.sat_token+=1; self.sat_busy=False; self.sat_decode=None; self.sat_schedule=None; self.sat_control=None
         self.radar_token+=1; self.radar_pending=False
         self.radar_history.clear(); self.radar_sample_at=0
         self.b.stop(); self.b.error=''; self.next_tune=0; self.page='home'; self.sel=0; self.from_airband=False
@@ -977,25 +981,96 @@ class App:
             self.sat_status=(error or 'CelesTrak orbital data / predicted, not live RF') if orbit else 'Tracking failed: '+error
             self.sat_tick=0
         tick=time.monotonic()
-        if self.page=='satellites' and tick-self.sat_tick>=1:
+        if (self.page in ('satellites','satgallery') or self.sat_schedule or self.sat_control) and tick-self.sat_tick>=1:
             self.sat_tick=tick
             try:
                 if self.demo: self.sat_position=satellites.demo_position(tick)
                 elif self.sat_orbit: self.sat_position=self.sat_orbit.position()
             except Exception as exc:
                 self.sat_position=None; self.sat_status='Prediction failed: '+str(exc)
+            if self.sat_control:
+                if self.b.mode not in ('satlisten','satcapture'):
+                    self.sat_control=None
+                elif self.sat_position is not None:
+                    try: self.sat_write_shift(self.sat_control)
+                    except OSError as exc: self.sat_status='Doppler control failed: '+str(exc)
+            if self.sat_schedule:
+                now=dt.datetime.now(dt.timezone.utc)
+                seconds=satellites.scheduled_seconds(self.sat_schedule,now)
+                if seconds is not None:
+                    self.sat_schedule=None
+                    if seconds>0: self.sat_start_capture(seconds)
+                    else: self.sat_status='Scheduled pass missed; arm another pass'
+        if self.b.mode=='satlisten' and any(job.poll() is not None for job in self.b.jobs):
+            self.b.fail('Satellite audio pipeline stopped; E shows logs')
+            self.sat_control=None
         if self.sat_record:
             job=self.sat_record['job']
             if job.poll() is not None or tick>=self.sat_record['deadline']:
                 self.sat_finish()
         if self.sat_decode and self.sat_decode.poll() is not None:
             code=self.sat_decode.returncode; self.sat_decode=None; self.b.stop()
-            self.sat_status='SatDump finished; inspect images in capture folder' if code==0 else 'SatDump failed; E shows logs'
+            if self.sat_decode_kind=='SSTV':
+                self.sat_status='SSTV decoded; G opens image gallery' if code==0 else ('No complete supported SSTV frame found' if code==2 else 'SSTV decode failed; E logs')
+            else: self.sat_status='SatDump finished; G opens image gallery' if code==0 else 'SatDump failed; E shows logs'
+
+    def sat_write_shift(self,path):
+        shift=satellites.doppler(self.sat_hz,self.sat_position[3]) if self.sat_position else 0
+        temp=path.with_suffix('.tmp'); temp.write_text(str(shift)); temp.replace(path)
+
+    def sat_can_correct(self):
+        return self.sat_orbit is not None and self.sat_position is not None and self.sat_orbit.epoch_age()<=7 and sat_doppler.available()
+
+    def sat_corrected_pipeline(self,kind,seconds=None,path=None):
+        if not self.sat_can_correct(): raise ValueError('Auto Doppler needs fresh orbital data and NumPy/SciPy')
+        if not shutil.which('rtl_sdr'): raise ValueError('Install rtl-sdr')
+        rate=satellites.IQ_RATE if kind=='LRPT' else sat_doppler.FM_RATE
+        center=self.sat_hz+sat_doppler.OFFSET
+        if center>1766000000: raise ValueError('Offset tune exceeds receiver range')
+        control=self.b.dir/'sat_shift.txt'; self.sat_write_shift(control)
+        args=['rtl_sdr','-f',str(center),'-s',str(rate)]+self.b.common()
+        if seconds is not None: args+=['-n',str(rate*seconds)]
+        source=self.b.spawn(args+['-'],stdout=subprocess.PIPE,bufsize=0)
+        worker=[sys.executable,str(Path(__file__).resolve().with_name('sat_doppler.py')),str(rate),kind,str(control)]
+        if path is not None:
+            with path.open('wb') as output:
+                job=self.b.spawn(worker,stdin=source.stdout,stdout=output)
+        else:
+            command=player(satellites.AUDIO_RATE)
+            if not command: raise ValueError('No supported audio player')
+            job=self.b.spawn(worker,stdin=source.stdout,stdout=subprocess.PIPE,bufsize=0)
+            self.b.spawn(command,stdin=job.stdout)
+            job.stdout.close()
+        source.stdout.close()
+        self.sat_control=control
+        return job
+
+    def sat_arm(self):
+        if self.sat_schedule:
+            self.sat_schedule=None; self.sat_status='Scheduled recording cancelled'; return
+        if self.demo or not self.sat_orbit or self.sat_orbit.epoch_age()>7:
+            self.flash('Scheduling needs fresh real orbital data.'); return
+        now=dt.datetime.now(dt.timezone.utc)
+        passes=[p for p in self.sat_passes if p[2]>now]
+        if not passes: self.flash('No future pass; U recalculates'); return
+        value=self.prompt(f'Arm pass number 1-{len(passes)} (1 = next pass)', '1')
+        if value is None: return
+        try:
+            index=int(value)-1
+            if not 0<=index<len(passes): raise ValueError('Invalid pass number')
+            window=satellites.pass_window(passes[index],dt.datetime.now(dt.timezone.utc))
+            if self.cfg['satellite_auto_doppler'] and not self.sat_can_correct():
+                raise ValueError('Auto Doppler needs fresh tracking and NumPy/SciPy')
+            answer=self.prompt('Arm '+window[0].strftime('%d %H:%M UTC')+'? Keep app open. Type YES','')
+            if answer is None or answer.upper()!='YES': return
+            self.b.stop(); self.sat_control=None; self.sat_schedule=window
+            self.sat_status='Armed one pass; S cancels. Leave Satellites open.'
+        except (ValueError,OverflowError) as exc: self.flash(str(exc))
 
     def sat_capture(self):
         if self.sat_record:
             self.sat_finish(); return
-        if self.sat_decode: self.flash('Decoding in progress.'); return
+        if self.sat_decode or self.sat_schedule: self.flash('Stop decode or cancel schedule first.'); return
         if self.demo: self.flash('Demo mode does not record RF.'); return
         kind=satellites.PRESETS[self.sat_sel][3]
         value=self.prompt('Record duration in seconds (1-1200)', '600')
@@ -1003,27 +1078,39 @@ class App:
         try:
             seconds=int(value)
             if not 1<=seconds<=satellites.MAX_SECONDS: raise ValueError('Choose 1-1200 seconds')
-            root=satellites.CAPTURES; root.mkdir(parents=True,exist_ok=True)
             need=satellites.capture_bytes(kind,seconds)
-            if shutil.disk_usage(root).free<need+100_000_000: raise ValueError('Insufficient disk space')
             answer=self.prompt(f'Record {need/1e6:.0f} MB at {self.sat_hz/1e6:.5f} MHz? Type YES','')
             if answer is None or answer.upper()!='YES': return
+            self.sat_start_capture(seconds)
+        except (ValueError,OSError) as exc: self.sat_status='Capture failed: '+str(exc)
+
+    def sat_start_capture(self,seconds):
+        kind=satellites.PRESETS[self.sat_sel][3]
+        try:
+            if not 1<=seconds<=satellites.MAX_SECONDS: raise ValueError('Invalid duration')
+            root=satellites.CAPTURES; root.mkdir(parents=True,exist_ok=True)
+            need=satellites.capture_bytes(kind,seconds)
+            # PCM and WAV coexist briefly while finalizing.
+            if shutil.disk_usage(root).free<need*(2 if kind!='LRPT' else 1)+100_000_000:
+                raise ValueError('Insufficient disk space')
+            corrected=self.cfg['satellite_auto_doppler']
+            if corrected and not self.sat_can_correct(): raise ValueError('Auto Doppler needs fresh tracking and NumPy/SciPy')
             directory=satellites.capture_directory()
             path=directory/('signal.cu8' if kind=='LRPT' else 'audio.pcm')
             args=satellites.capture_command(self.sat_hz,kind,seconds,self.b.common(),path)
-            if not shutil.which(args[0]): raise ValueError('Install rtl-sdr')
-            self.b.begin('satcapture')
-            job=self.b.spawn(args)
+            if not corrected and not shutil.which(args[0]): raise ValueError('Install rtl-sdr')
+            self.b.begin('satcapture'); self.sat_control=None
+            job=self.sat_corrected_pipeline(kind,seconds,path) if corrected else self.b.spawn(args)
             self.sat_record=dict(job=job,kind=kind,path=path,dir=directory,started=time.time(),
-                                 deadline=time.monotonic()+seconds,hz=self.sat_hz)
+                                 deadline=time.monotonic()+seconds,hz=self.sat_hz,corrected=corrected)
             self.sat_status='Recording; R stops and saves. Do not unplug receiver.'
         except (ValueError,OSError) as exc:
-            self.b.stop(); self.sat_status='Capture failed: '+str(exc)
+            self.b.stop(); self.sat_control=None; self.sat_status='Capture failed: '+str(exc)
 
     def sat_finish(self):
         record=self.sat_record
         if not record: return
-        self.sat_record=None
+        self.sat_record=None; self.sat_control=None
         code=record['job'].poll()
         self.b.stop()
         try:
@@ -1036,31 +1123,68 @@ class App:
             info=dict(frequency_hz=record['hz'],kind=record['kind'],started_utc=record['started'],
                       sample_rate=satellites.IQ_RATE if record['kind']=='LRPT' else satellites.AUDIO_RATE,
                       format='cu8' if record['kind']=='LRPT' else 'WAV PCM16 mono',
-                      decoder_exit=code)
+                      decoder_exit=code, doppler_corrected=record.get('corrected',False))
             satellites.atomic_json(record['dir']/'capture.json',info)
             self.sat_last=record
             self.sat_status=('Partial capture saved: ' if code not in (0,None) else 'Capture saved: ')+str(record['dir'])
         except (ValueError,OSError) as exc: self.sat_status='Capture failed: '+str(exc)
 
     def sat_decode_last(self):
-        if self.sat_record or self.sat_decode: return
-        if not self.sat_last or self.sat_last['kind']!='LRPT':
-            self.flash('Record an LRPT pass first; SSTV audio uses QSSTV or another decoder.'); return
-        if not shutil.which('satdump'):
-            self.flash('Install SatDump separately; the IQ file is saved for offline processing.'); return
-        rate=self.prompt('LRPT symbol rate: 72 or 80 (verify broadcast)','72')
-        if rate not in ('72','80'): return
+        if self.sat_record or self.sat_decode or self.sat_schedule: return
+        if not self.sat_last:
+            self.flash('Record a satellite pass first.'); return
         record=self.sat_last
-        output=record['dir']/('decoded-'+rate)
+        if record['kind']=='LRPT':
+            if not shutil.which('satdump'):
+                self.flash('Install SatDump; IQ file is retained.'); return
+            rate=self.prompt('LRPT symbol rate: 72 or 80 (verify broadcast)','72')
+            if rate not in ('72','80'): return
+            output=record['dir']/('decoded-'+rate)
+            command=satellites.decode_command(record['path'],output,satellites.PIPELINES[rate=='80'],record['started'])
+            kind='LRPT'
+        else:
+            if not sat_sstv.available():
+                self.flash('Native SSTV needs NumPy/SciPy.'); return
+            output=record['dir']/'sstv'
+            command=[sys.executable,str(Path(__file__).resolve().with_name('sat_sstv.py')),str(record['path']),str(output)]
+            kind='SSTV'
         if output.exists():
             self.flash('Output folder already exists. Move it before decoding again.'); return
         try:
-            self.b.begin('satdecode')
-            self.sat_decode=self.b.spawn(satellites.decode_command(record['path'],output,
-                satellites.PIPELINES[rate=='80'],record['started']))
-            self.sat_status='Decoding with SatDump; E shows logs'
+            self.b.begin('satdecode'); self.sat_control=None
+            self.sat_decode_kind=kind; self.sat_decode=self.b.spawn(command)
+            self.sat_status='Decoding '+kind+'; E shows logs'
         except OSError as exc:
             self.b.stop(); self.sat_status='Decode failed: '+str(exc)
+
+    def sat_gallery_open(self):
+        self.sat_gallery=[] if self.demo else satellites.image_gallery()
+        self.sat_gallery_sel=0; self.page='satgallery'
+
+    def sat_gallery_page(self):
+        self.header('SATELLITES / IMAGE GALLERY','Local received images | newest first | Enter opens desktop viewer')
+        h,w=self.s.getmaxyx()
+        self.put(6,3,f'{len(self.sat_gallery)} images (up to 500)','gold')
+        count=max(1,h-14); start=max(0,self.sat_gallery_sel-count+1)
+        for i,p in enumerate(self.sat_gallery[start:start+count],start):
+            try: label=str(p.relative_to(satellites.CAPTURES))
+            except ValueError: label=p.name
+            self.put(8+i-start,3,' '+label,'select' if i==self.sat_gallery_sel else 'white')
+        if not self.sat_gallery: self.put(9,3,'No received images. Record and decode a pass first.','muted')
+        self.hint('↑↓ Select  Enter Open image  U Refresh  Esc Satellites')
+
+    def sat_gallery_key(self,k):
+        if k=='u': self.sat_gallery_open(); return
+        if k in (curses.KEY_UP,curses.KEY_DOWN):
+            self.sat_gallery_sel=max(0,min(len(self.sat_gallery)-1,self.sat_gallery_sel+(-1 if k==curses.KEY_UP else 1)))
+        elif k in ('\n','\r',curses.KEY_ENTER) and self.sat_gallery:
+            path=self.sat_gallery[self.sat_gallery_sel]
+            if not shutil.which('xdg-open'): self.flash('Install xdg-utils or open file manually.'); return
+            try:
+                if path.is_symlink() or not path.is_file() or satellites.CAPTURES.resolve() not in path.resolve().parents:
+                    raise OSError('Image no longer available')
+                subprocess.Popen(['xdg-open',str(path.resolve())],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+            except OSError as exc: self.flash(str(exc))
 
     def sat_page(self):
         self.header('SATELLITES / RECEIVE','Pass predictions | FM voice / packet / SSTV | Meteor LRPT')
@@ -1073,7 +1197,7 @@ class App:
         if p:
             az,el,dist,rate=p; shift=satellites.doppler(self.sat_hz,rate)
             self.put(9,3,f'Az {az:5.1f}°  El {el:+5.1f}°  Range {dist:.0f} km  '+('ABOVE HORIZON' if el>=0 else 'BELOW HORIZON'),'green' if el>=0 else 'muted')
-            self.put(10,3,f'Doppler {shift:+d} Hz | Suggested tune {(self.sat_hz+shift)/1e6:.6f} MHz (manual)','gold')
+            self.put(10,3,f'Doppler {shift:+d} Hz | Suggested tune {(self.sat_hz+shift)/1e6:.6f} MHz | '+('AUTO' if self.cfg['satellite_auto_doppler'] else 'MANUAL'),'gold')
         else: self.put(9,3,'No orbital prediction yet. Tracking is optional.','muted')
         if self.sat_epoch is not None:
             self.put(11,3,f'Element age: {self.sat_epoch:.1f} days'+(' | STALE > 7 days' if self.sat_epoch>7 else ''),'red' if self.sat_epoch>7 else 'muted')
@@ -1081,7 +1205,7 @@ class App:
         passes=[p for p in self.sat_passes if p[2]>dt.datetime.now(dt.timezone.utc)]
         for i,(rise,peak,end,el) in enumerate(passes[:max(0,h-20)]):
             start=rise.strftime('%d %H:%M') if rise else 'in progress'
-            self.put(13+i,3,f'{start:>11}  peak {peak:%H:%M}  end {end:%H:%M}  max {el:.0f}°','white')
+            self.put(13+i,3,f'{i+1} {start:>11}  peak {peak:%H:%M} end {end:%H:%M} max {el:.0f}°','white')
         if not passes: self.put(13,3,'No predicted passes loaded' if not self.sat_orbit else 'No remaining passes; U recalculates','muted')
         # Optional compact sky view; never crowd the text in narrow terminals.
         if w>=110 and h>=28 and p:
@@ -1095,13 +1219,15 @@ class App:
                 self.put(cy+cell[1],cx+cell[0],'●','green',True)
             self.put(cy+ry+1,cx-rx,'Horizon / zenith +','muted')
         status=self.sat_status
+        if self.sat_schedule:
+            status='ARMED '+self.sat_schedule[0].strftime('%d %H:%M UTC')+' | S cancel'
         if self.sat_record:
             seconds=max(0,int(self.sat_record['deadline']-time.monotonic()))
             status=f'RECORDING | {seconds}s remaining | R stop/save'
         self.put(h-7,3,status,'gold')
         self.put(h-6,3,'Last: '+str(self.sat_last['dir']) if self.sat_last else 'Recordings are saved locally; F changes nominal frequency.','muted')
-        self.put(h-5,3,'L Location  H Airband  F Frequency  U Refresh  E Logs  X Doppler tune','muted')
-        self.hint('↑↓ Preset  Enter Listen  R Record/Stop  D Decode LRPT  Space Stop  Esc Home')
+        self.put(h-5,3,'L Location H Airband F Freq U Refresh A Auto Doppler X Tune E Logs','muted')
+        self.hint('↑↓ Preset Enter Listen R Record S Schedule D Decode G Gallery Space Stop')
 
     def sat_key(self,k):
         if self.sat_record:
@@ -1110,10 +1236,13 @@ class App:
         if self.sat_decode:
             if k==' ': self.b.stop(); self.sat_decode=None; self.sat_status='Decode stopped; partial output retained'
             return
+        if self.sat_schedule:
+            if k in ('s',' '): self.sat_schedule=None; self.sat_status='Scheduled recording cancelled'
+            return
         if self.sat_busy and k in (curses.KEY_UP,curses.KEY_DOWN,'l','h','u'):
             self.flash('Orbital lookup in progress.'); return
         if k in (curses.KEY_UP,curses.KEY_DOWN):
-            self.b.stop()
+            self.b.stop(); self.sat_control=None
             self.sat_sel=(self.sat_sel+(-1 if k==curses.KEY_UP else 1))%len(satellites.PRESETS)
             self.sat_hz=satellites.PRESETS[self.sat_sel][2]; self.sat_load()
         elif k=='l':
@@ -1125,14 +1254,21 @@ class App:
         elif k=='h':
             if self.air_location is None: self.flash('Set a location in Airband first.')
             else: self.sat_set_location(self.air_location)
-        elif k=='u': self.sat_load()
+        elif k=='u':
+            self.b.stop(); self.sat_control=None; self.sat_load()
+        elif k=='s': self.sat_arm()
+        elif k=='g': self.sat_gallery_open()
+        elif k=='a':
+            self.b.stop(); self.sat_control=None
+            self.cfg['satellite_auto_doppler']=not self.cfg['satellite_auto_doppler']; self.save()
+            self.sat_status='Auto Doppler '+('ON; Enter listen / R record' if self.cfg['satellite_auto_doppler'] else 'OFF')
         elif k=='f':
             value=self.prompt('Nominal downlink in MHz',self.sat_hz/1e6)
             if value is not None:
                 try:
                     hz=frequency(value)
                     if hz<24_000_000: raise ValueError('Use a VHF/UHF downlink')
-                    self.b.stop(); self.sat_hz=hz
+                    self.b.stop(); self.sat_control=None; self.sat_hz=hz
                 except (ValueError,OverflowError) as exc: self.flash(str(exc))
         elif k in ('\n','\r',curses.KEY_ENTER,'x'):
             if satellites.PRESETS[self.sat_sel][3]=='LRPT':
@@ -1140,10 +1276,17 @@ class App:
             if k=='x' and self.sat_position is None:
                 self.flash('No Doppler prediction.'); return
             hz=self.sat_hz+(satellites.doppler(self.sat_hz,self.sat_position[3]) if k=='x' else 0)
-            self.b.audio('NFM',hz); self.sat_status=f'Listening {hz/1e6:.6f} MHz | X retunes for current Doppler'
+            if self.cfg['satellite_auto_doppler'] and k!='x' and not self.demo:
+                try:
+                    self.b.begin('satlisten'); self.sat_control=None; self.sat_corrected_pipeline('FM')
+                    self.sat_status='Listening with continuous predicted Doppler correction'
+                except (ValueError,OSError) as exc:
+                    self.b.stop(); self.sat_control=None; self.sat_status=str(exc)
+            else:
+                self.sat_control=None; self.b.audio('NFM',hz); self.sat_status=f'Listening {hz/1e6:.6f} MHz | X retunes for current Doppler'
         elif k=='r': self.sat_capture()
         elif k=='d': self.sat_decode_last()
-        elif k==' ': self.b.stop(); self.sat_status='Receiver stopped'
+        elif k==' ': self.b.stop(); self.sat_control=None; self.sat_status='Receiver stopped'
 
     def set_radar_airport(self,airport):
         self.radar_center=adsb_radar.position(airport['lat'],airport['lon'])
@@ -1449,7 +1592,7 @@ class App:
             self.header('SCAN BANDS','Select a ready-to-use frequency range.')
             for i,(name,lo,hi,step,mode) in enumerate(BANDS): self.put(7+i*2,3,f' {name:<18} {fmt(lo):>14} to {fmt(hi):<14} {mode}', 'select' if i==self.sel else 'white')
             self.hint('↑ ↓ Select   Enter Start scan   Esc Back')
-        else: {'home':self.home,'airband':self.air_page,'satellites':self.sat_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
+        else: {'home':self.home,'airband':self.air_page,'satellites':self.sat_page,'satgallery':self.sat_gallery_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
         self.s.refresh()
 
     def key(self,k):
@@ -1468,6 +1611,7 @@ class App:
                 else: self.page=self.geo_return
             elif self.page=='adsb' and self.radar_view:
                 self.radar_view=False
+            elif self.page=='satgallery': self.page='satellites'
             elif self.page=='favorites': self.page='radio'
             elif self.page=='bands': self.page='scan'
             elif self.page=='radio' and self.from_airband:
@@ -1496,6 +1640,7 @@ class App:
             elif self.page=='favorites' and k=='d' and n:
                 del self.cfg['favorites'][self.sel]; self.sel=max(0,min(self.sel,n-2)); self.save(); self.flash('Station deleted.')
         elif self.page=='satellites': self.sat_key(k)
+        elif self.page=='satgallery': self.sat_gallery_key(k)
         elif self.page=='airband': self.air_key(k)
         elif self.page=='airgeo': self.geo_key(k)
         elif self.page=='radio': self.radio_key(k)
