@@ -50,6 +50,61 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(radar.label_positions([(1,4,"EDGE","alt_low")],set(),(1,3,20,9)),
                          [(1,3,"EDGE","alt_low")])
 
+    def test_trail_history_sampling_and_expiry(self):
+        history=radar.TrailHistory(seconds=20,interval=3)
+        aircraft=dict(hex="ABC123",lat=43.6,lon=-79.7,seen_pos=0,alt_baro=8000)
+        history.update([aircraft],100)
+        history.update([dict(aircraft,lon=-79.69)],101)
+        history.update([aircraft],104)
+        history.update([dict(aircraft,lon=-79.69,alt_baro=11000)],105)
+        points=history.points("abc123")
+        self.assertEqual(len(points),2)
+        self.assertEqual(points[0],(100,43.6,-79.7,"alt_low"))
+        self.assertEqual(points[1],(105,43.6,-79.69,"alt_mid"))
+        history.update([dict(aircraft,lon=-79.68,seen_pos=12)],110)
+        history.update([dict(aircraft,lon=-79.68)],111,snapshot_age=60)
+        history.update([dict(aircraft,lon=-79.68,seen_pos=60)],111)
+        self.assertEqual(len(history.points("ABC123")),2)
+        history.prune(121)
+        self.assertEqual(len(history.points("abc123")),1)
+        history.prune(126)
+        self.assertFalse(history.tracks)
+
+    def test_trail_history_bounds_and_clear(self):
+        history=radar.TrailHistory(max_points=2,max_aircraft=2,interval=1)
+        a=dict(hex="a",lat=0,lon=0,seen=0)
+        for i in range(3):
+            history.update([dict(a,lon=i*.001)],100+i)
+        self.assertEqual(len(history.points("a")),2)
+        history.update([dict(a,hex="b"),dict(a,hex="c")],104)
+        self.assertFalse(history.points("a"))
+        self.assertEqual(len(history.tracks),2)
+        history.clear()
+        self.assertFalse(history.tracks)
+
+    def test_trail_rendering_and_gaps(self):
+        center=(0,0)
+        p=[(0,0,-.04,"alt_low"),(10,0,.04,"alt_mid")]
+        connected=radar.trail_cells(p,center,10,20,10)
+        self.assertIn((0,0),connected)
+        self.assertEqual(connected[(0,0)],"alt_mid")
+        # No interpolation across stale gaps or physically implausible jumps.
+        self.assertNotIn((0,0),radar.trail_cells([p[0],(100,*p[1][1:])],center,10,20,10))
+        self.assertNotIn((0,0),radar.trail_cells([p[0],(1,*p[1][1:])],center,10,20,10))
+        # An outside-range point breaks the trail.
+        self.assertNotIn((0,0),radar.trail_cells([p[0],(30,0,.2,"alt_mid"),(50,*p[1][1:])],center,10,20,10))
+        self.assertTrue(all(abs(x)<=20 and abs(y)<=10 for x,y in connected))
+        zoomed=radar.trail_cells(p,center,50,20,10)
+        self.assertLess(len(zoomed),len(connected))
+        recentered=radar.trail_cells(p,(0,1),10,20,10)
+        self.assertFalse(recentered)
+
+    def test_demo_destination(self):
+        target=radar.destination((43.68,-79.63),90,10)
+        d,b=radar.relative((43.68,-79.63),target)
+        self.assertAlmostEqual(d,10,places=5)
+        self.assertAlmostEqual(b,90,places=5)
+
     def test_symbols_and_rings(self):
         self.assertEqual(radar.heading_symbol(0),"↑")
         self.assertEqual(radar.heading_symbol(90),"→")
