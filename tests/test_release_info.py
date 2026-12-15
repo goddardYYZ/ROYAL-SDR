@@ -9,7 +9,7 @@ import release_info
 class ReleaseInfoTests(unittest.TestCase):
     def test_storage_isolation(self):
         expected = {"main":"royal-sdr", "main-testing":"royal-sdr-main-testing",
-                    "kitty-main":"royal-sdr-kitty", "testing":"royal-sdr-testing"}
+                    "kitty-main":"royal-sdr-kitty", "kitty-testing":"royal-sdr-kitty-testing", "testing":"royal-sdr-testing"}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{},clear=True):
             root=Path(tmp)
             self.assertEqual(release_info.namespace(root),"royal-sdr")
@@ -27,7 +27,7 @@ class ReleaseInfoTests(unittest.TestCase):
             self.assertEqual(release_info.namespace(root),"royal-sdr")
             with patch.dict(os.environ,{"ROYAL_SDR_CHANNEL":"unrecognized"}):
                 self.assertEqual(release_info.namespace(root),"royal-sdr")
-            self.assertEqual(len(set(expected.values())),4)
+            self.assertEqual(len(set(expected.values())),5)
 
 
 if __name__=="__main__":
