@@ -2,6 +2,8 @@
 
 ## Unreleased (testing)
 
+- Install Kitty for testing desktop use and automatically launch ROYAL SDR in it, preserving current-terminal CLI, SSH, headless and multiplexer behavior without changing system defaults.
+
 - Add on-demand aircraft thumbnail viewer with native Kitty/Sixel graphics, Planespotters-first lookup, opt-in HexDB fallback, photographer attribution and optional Pillow support.
 
 - Display aircraft distance in kilometers in the ADS-B table when a radar airport is selected, using the same calculation as distance sorting.
