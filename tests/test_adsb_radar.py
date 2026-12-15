@@ -28,6 +28,35 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(radar.selected_index(visible,"b"),1)
         self.assertEqual(radar.selected_index(visible,"missing"),0)
 
+    def test_recent_aircraft_signal_order(self):
+        aircraft=[dict(hex="c",seen=2,seen_pos=0,lat=43.6,lon=-79.7),
+                  dict(hex="a",seen=.1,seen_pos=45,lat=43.6,lon=-79.7),
+                  dict(hex="b",seen=.5),dict(hex="d",seen=60),
+                  dict(hex="e",seen=-1),dict(hex="f"),dict(hex="g",seen="nan"),
+                  dict(hex="a",seen=5),dict(hex="h",seen=.5),None,{}]
+        rows=radar.recent_aircraft(aircraft)
+        self.assertEqual([a["hex"] for a in rows],["a","b","h","c","f","g"])
+        self.assertEqual(rows[0]["signal_age"],.1)
+        self.assertEqual(rows[0]["seen_pos"],45)
+        self.assertIsNone(rows[-1]["signal_age"])
+        self.assertEqual(radar.selected_index(rows,"b"),1)
+        updated=radar.recent_aircraft([dict(a,seen=0) if a["hex"]=="c" else a for a in rows])
+        self.assertEqual(updated[radar.selected_index(updated,"b")]["hex"],"b")
+
+    def test_sidebar_window_and_bounds(self):
+        self.assertEqual(radar.sidebar_window(20,0,6),(0,6))
+        self.assertEqual(radar.sidebar_window(20,10,6),(5,11))
+        self.assertEqual(radar.sidebar_window(20,19,6),(14,20))
+        self.assertEqual(radar.sidebar_window(3,2,6),(0,3))
+        self.assertEqual(radar.sidebar_window(0,0,6),(0,0))
+        for width in (78,100,160):
+            for aircraft_list in (True,False):
+                for legend in (True,False):
+                    left,right=radar.map_bounds(width,aircraft_list,legend)
+                    self.assertGreaterEqual(right-left,25)
+                    if aircraft_list: self.assertGreater(left,24)
+                    if legend: self.assertLess(right,width-26)
+
     def test_altitude_colors(self):
         cases=[("ground","alt_ground"),(-100,"alt_low"),(0,"alt_low"),(9999,"alt_low"),
                (10000,"alt_mid"),(19999,"alt_mid"),(20000,"alt_high"),
