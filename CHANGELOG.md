@@ -1,5 +1,7 @@
 # Changelog
 
+- Channel maintenance: offer four active builds (main, main-testing, kitty-main, kitty-testing), with independent launchers and storage. Kitty development targets kitty-testing before promotion to kitty-main.
+
 ## Unreleased (kitty-main)
 
 - Split from legacy testing into the independent Kitty build with its own launcher and storage namespace.
