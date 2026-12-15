@@ -3,6 +3,7 @@ import errno
 import os
 from pathlib import Path
 import pty
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -22,10 +23,11 @@ class LauncherTests(unittest.TestCase):
                 tool = folder / name
                 tool.write_text(stub)
                 tool.chmod(0o755)
-            env = { "PATH": str(folder) + ":/usr/bin:/bin",
+            (folder / "dirname").symlink_to(shutil.which("dirname"))
+            env = { "PATH": str(folder),
                     "HOME": tmp, "DISPLAY": ":99", "TERM": "xterm-256color" }
             env.update(overrides)
-            command = ["bash", str(folder / "launch.sh"), *args]
+            command = [shutil.which("bash"), str(folder / "launch.sh"), *args]
             if interactive:
                 master, slave = pty.openpty()
                 try:
@@ -74,6 +76,9 @@ class LauncherTests(unittest.TestCase):
             with self.subTest(env=env):
                 self.assertEqual(self.launch(**env)[0], "python3")
         self.assertEqual(self.launch(interactive=False)[0], "python3")
+
+    def test_missing_kitty(self):
+        self.assertEqual(self.launch(kitty=False)[0], "python3")
 
     def test_cli_output(self):
         self.assertEqual(self.launch(("--version",))[0], "python3")
