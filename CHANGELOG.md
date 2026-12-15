@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (main-testing)
+
+- Branch from stable 1.12.26.1 for GNOME/native development; use independent launcher and settings.
+
 ## 1.12.26.1 - 2026-12-13
 
 - Promote the testing feature set to main. Make the interactive installer the primary installation method, with full dependency setup on both channels.
