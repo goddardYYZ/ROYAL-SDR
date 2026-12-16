@@ -4,7 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-1.12.26.1-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) [![Tests](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml/badge.svg?branch=main-testing)](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml?query=branch%3Amain-testing)
 
-**One receiver. Six ways to explore the spectrum.**
+**One receiver. Seven ways to explore the spectrum.**
 
 ROYAL SDR is a black-and-gold, keyboard-driven Linux terminal application for USB RTL-SDR receivers. Receive-only, local processing, no account required.
 
@@ -66,6 +66,7 @@ For manual clones, branch detection handles the named branches automatically. If
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
 | Airband | Worldwide airport-code and geographic lookup, GPSD, Wi-Fi or manual location |
 | Antenna Lab (testing) | Fixed-gain reception profiles, comparison, CSV export and calibrated S11 import |
+| Morse Decoder (testing) | Live CW, audio input, WAV and typed Morse to scrolling text |
 
 Python 3.8+ with curses; optional NumPy/SciPy for IQ FM. One receiver mode at a time. Airport data are downloaded on first use and cached for offline lookup.
 
@@ -86,7 +87,7 @@ Install `dump1090-mutability` if available, or a compatible RTL-enabled readsb f
 
 ## Controls
 
-Home: Up/Down, Enter, or shortcuts 1–8. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
+Home: Up/Down, Enter, or shortcuts 1–9. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
 
 ### Antenna Lab (testing)
 
@@ -100,6 +101,25 @@ Open **8**. No extra hardware is needed for reception profiling. Connect the ant
 **Reception scan limitations:** ambient signal strength and noise, local propagation, tuner frequency response, gain and interference all affect the result. The strongest observed bin is **not** the antenna's tuned frequency, antenna gain, calibrated dBm or SWR. Compare known, consistent signal sources at identical settings; a median increase across a band is not proof of better reception (it could be interference). A VNA is needed for direct complex impedance measurements; a calibrated noise source and RF bridge could support scalar return-loss measurements in a future version. Even low SWR does not prove radiating efficiency.
 
 The terminal graph preserves strong reception peaks or S11 match dips when compressing bins for display. The sample grid and full values are retained in JSON and CSV. Hardware reception and analyzer imports still need physical validation.
+
+### Morse Decoder (testing)
+
+Open menu **9**. Receive-only International Morse code to text. Set the actual carrier frequency with **F** (MHz), the expected audible tone with **T** (300–1500 Hz, default 700 Hz), character speed with **V** (5–35 WPM, default 18) and the tone level threshold with **G** (-90 to -10 dBFS, default -55). Stop with Space before changing settings.
+
+| Key | Input / control |
+| --- | --- |
+| S | Start live CW from the RTL-SDR. The backend tunes below the carrier by the selected audio tone using experimental rtl_fm USB demodulation. |
+| A | Explicitly start the default ALSA microphone/line audio input (optional `alsa-utils` / `arecord`). No audio file is saved. |
+| W | Decode a local 16-bit uncompressed PCM WAV (8–96 kHz, mono or stereo; left channel used). |
+| D | Feed a synthetic Morse signal through the decoder, without using radio or audio hardware. |
+| P | Translate pasted dots and dashes, spaces between letters and / between words. |
+| Space | Stop input and retain completed decoded text. |
+| C | Clear the current transcript. |
+| Esc | Return home and release the input. |
+
+For RTL-SDR CW the dongle and driver must support the selected RF frequency. Settings' gain, device index and PPM apply; compatible HF hardware/driver or direct sampling may be needed at HF. Do not transmit into the dongle. Use accurate tuning and choose the appropriate antenna. An FM-only handheld can feed audible modulated Morse to the computer's microphone (A); it is not automatically a true CW/SSB receiver. Use a suitable receive-only audio connection if using a cable.
+
+The decoder uses a pure-Python narrow tone detector with level/contrast gating and debounced timing against the selected speed; it implements standard character timing and basic International Morse letters, numbers and common punctuation ([ITU-R M.1677](https://www.itu.int/rec/R-REC-M.1677-1-200910-I)). It is not an automatic signal finder, audio player, or automatic speed detector. Weak signals, incorrect speed/pitch, noise, nearby signals, drift, irregular spacing and fading can produce wrong or unknown characters; experimental RTL USB demodulation may also admit image signals. Tune/adjust the gate and speed as needed. Text is kept in memory (last 4096 characters) until cleared or the program exits. Demo mode never opens physical inputs or local WAV files.
 
 ### FM / AM / NFM radio
 

@@ -17,6 +17,6 @@ jobs:
       - if: matrix.python-version == '3.11'
         run: python -m pip install numpy scipy
       - run: bash -n install.sh
-      - run: python -m py_compile antenna_lab.py release_info.py royal_sdr.py adsb_radar.py airband.py fm_stereo.py fm_iq.py
+      - run: python -m py_compile morse_decoder.py antenna_lab.py release_info.py royal_sdr.py adsb_radar.py airband.py fm_stereo.py fm_iq.py
       - run: python -m unittest discover -s tests -v
       - run: python royal_sdr.py --version

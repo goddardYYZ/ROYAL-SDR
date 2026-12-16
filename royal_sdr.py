@@ -10,6 +10,7 @@ import os
 import queue
 import airband
 import antenna_lab
+import morse_decoder
 import adsb_radar
 import fm_stereo
 import fm_iq
@@ -31,7 +32,7 @@ BANDS = [ ('FM broadcast', 88_000_000,108_000_000,100_000,'FM'),
           ('Weather radio',162_400_000,162_550_000,12_500,'NFM'),
           ('VHF amateur',144_000_000,148_000_000,12_500,'NFM'),
           ('UHF amateur',430_000_000,450_000_000,25_000,'NFM') ]
-MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table and radar'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test'),('Airband','Airport lookup and nearby voice frequencies'),('Antenna Lab','Reception profiles and imported S11 analysis')]
+MENU = [('FM radio','88–108 MHz broadcast audio'),('AM radio','530–1700 kHz broadcast; airband tuning'),('ADS-B aircraft','Live 1090 MHz aircraft table and radar'),('Frequency scanner','Find active RF signals and tune in'),('Settings','Device, gain, PPM, HF reception'),('Diagnostics','Tool availability and receiver test'),('Airband','Airport lookup and nearby voice frequencies'),('Antenna Lab','Reception profiles and imported S11 analysis'),('Morse Decoder','CW and audio tone to text')]
 
 
 def frequency(value, unit='MHz'):
@@ -400,6 +401,7 @@ class App:
         self.fm_analyzer=False; self.gain_trial=None
         self.geo_return='airband'; self.radar_view=False; self.radar_center=None; self.radar_label=''; self.radar_range=50; self.radar_selected=None; self.radar_pending=False; self.radar_token=0
         self.antenna=antenna_lab.Lab(self)
+        self.morse=morse_decoder.MorsePage(self,frequency)
         self.colors={}; self.setup()
 
     def setup(self):
@@ -489,13 +491,13 @@ class App:
             except curses.error: pass
 
     def home(self):
-        self.header('CONTROL CENTER','One receiver. Six ways to explore the spectrum.')
+        self.header('CONTROL CENTER','One receiver. Seven ways to explore the spectrum.')
         h,w=self.s.getmaxyx()
         for i,(title,sub) in enumerate(MENU):
             y=7+i*(2 if h>=28 else 1)
             self.put(y,3,f' {i+1}  {title:<21}', 'select' if self.sel==i else 'gold',True)
             self.put(y,min(30,w//2),sub,'white')
-        self.hint('↑ ↓ Navigate   Enter Open   1–8 Shortcut   Q Quit')
+        self.hint('↑ ↓ Navigate   Enter Open   1–9 Shortcut   Q Quit')
 
     def enter(self,index):
         self.b.stop(); self.b.error=''; self.offset=0; self.next_tune=0; self.from_scan=False; self.from_airband=False
@@ -511,9 +513,11 @@ class App:
             self.page='airband'
             if self.demo and self.air_location is None and not self.air_busy: self.air_lookup(use_gps=True)
         elif index==7: self.page='antenna'; self.antenna.open()
+        elif index==8: self.page='morse'; self.morse.open()
 
     def go_home(self):
         if self.page=='antenna': self.antenna.cancel()
+        if self.page=='morse': self.morse.stop()
         self.radar_token+=1; self.radar_pending=False
         self.b.stop(); self.b.error=''; self.next_tune=0; self.page='home'; self.sel=0; self.from_airband=False
 
@@ -1198,7 +1202,7 @@ class App:
             self.header('SCAN BANDS','Select a ready-to-use frequency range.')
             for i,(name,lo,hi,step,mode) in enumerate(BANDS): self.put(7+i*2,3,f' {name:<18} {fmt(lo):>14} to {fmt(hi):<14} {mode}', 'select' if i==self.sel else 'white')
             self.hint('↑ ↓ Select   Enter Start scan   Esc Back')
-        else: {'home':self.home,'antenna':self.antenna.draw,'airband':self.air_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
+        else: {'home':self.home,'antenna':self.antenna.draw,'morse':self.morse.draw,'airband':self.air_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
         self.s.refresh()
 
     def key(self,k):
@@ -1233,7 +1237,7 @@ class App:
             n={'home':len(MENU),'settings':5,'bands':len(BANDS),'favorites':len(self.cfg['favorites'])}[self.page]
             if k==curses.KEY_UP: self.sel=max(0,self.sel-1)
             elif k==curses.KEY_DOWN: self.sel=min(max(0,n-1),self.sel+1)
-            elif self.page=='home' and isinstance(k,str) and k in '12345678': self.enter(int(k)-1)
+            elif self.page=='home' and isinstance(k,str) and k in '123456789': self.enter(int(k)-1)
             elif enter and n:
                 if self.page=='home': self.enter(self.sel)
                 elif self.page=='settings': self.settings_key()
@@ -1245,6 +1249,7 @@ class App:
             elif self.page=='favorites' and k=='d' and n:
                 del self.cfg['favorites'][self.sel]; self.sel=max(0,min(self.sel,n-2)); self.save(); self.flash('Station deleted.')
         elif self.page=='antenna': self.antenna.key(k)
+        elif self.page=='morse': self.morse.key(k)
         elif self.page=='airband': self.air_key(k)
         elif self.page=='airgeo': self.geo_key(k)
         elif self.page=='radio': self.radio_key(k)
@@ -1264,6 +1269,7 @@ class App:
                 if self.next_tune and time.monotonic()>=self.next_tune: self.tune(self.radio_mode,self.hz)
                 if self.b.mode=='scan': self.scan_update()
                 if self.page=='antenna': self.antenna.update()
+                if self.page=='morse': self.morse.update()
                 self.draw()
                 try: k=self.s.get_wch()
                 except curses.error: continue
