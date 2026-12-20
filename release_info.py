@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-VERSION = "1.12.26.1"
+VERSION = "1.12.26.2"
 CHANNELS = {
     "main": "royal-sdr",
     "main-testing": "royal-sdr-main-testing",
