@@ -2,9 +2,9 @@
 
 # ROYAL SDR
 
-![Version](https://img.shields.io/badge/version-1.12.26.1-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) [![Tests](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml?query=branch%3Amain)
+![Version](https://img.shields.io/badge/version-1.12.26.2-gold) ![Platform](https://img.shields.io/badge/platform-Linux-black) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) [![Tests](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/goddardYYZ/ROYAL-SDR/actions/workflows/ci.yml?query=branch%3Amain)
 
-**One receiver. Five ways to explore the spectrum.**
+**One receiver. Seven ways to explore the spectrum.**
 
 ROYAL SDR is a black-and-gold, keyboard-driven Linux terminal application for USB RTL-SDR receivers. Receive-only, local processing, no account required.
 
@@ -65,6 +65,8 @@ For manual clones, branch detection handles the named branches automatically. If
 | ADS-B | Live local 1090 MHz aircraft table and airport-centered radar, altitude colors, callsigns and legend |
 | Scanner | Spectrum sweeps, peak detection and tune-to-signal |
 | Airband | Worldwide airport-code and geographic lookup, GPSD, Wi-Fi or manual location |
+| Antenna Lab | Fixed-gain reception profiles, comparison, CSV export and calibrated S11 import |
+| Morse Decoder | Live CW, audio input, WAV and typed Morse to scrolling text |
 
 Python 3.8+ with curses; optional NumPy/SciPy for IQ FM. One receiver mode at a time. Airport data are downloaded on first use and cached for offline lookup.
 
@@ -85,7 +87,39 @@ Install `dump1090-mutability` if available, or a compatible RTL-enabled readsb f
 
 ## Controls
 
-Home: Up/Down, Enter, or shortcuts 1–7. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
+Home: Up/Down, Enter, or shortcuts 1–9. Q quits; Esc returns to the previous screen or exits at home. E opens backend logs on receiver screens. Terminal size: at least 78 columns by 24 rows; 100×30 recommended. UTF-8 terminal recommended.
+
+### Antenna Lab
+
+Open **8**. No extra hardware is needed for reception profiling. Connect the antenna to the RTL-SDR, keep the receiver gain fixed and press **S** to take three `rtl_power` sweeps. Each frequency bin is reported as the median of the three sweeps. Use **B** for preset ranges (FM, airband, 2m, weather, 70cm, ADS-B vicinity or broad VHF/UHF), **R** for a custom 24–1766 MHz range and **G** for manual tuner gain (default 20 dB, rounded by the tuner to a supported gain). The requested bin width is not necessarily the exact FFT spacing. Actual coverage depends on your dongle. Broad scans can take several minutes. Space cancels without discarding a previous result; Esc returns home and releases the receiver.
+
+- **N** saves the active profile under an antenna/position name; **L** loads a saved test.
+- **C** selects a compatible saved reference, overlays its trace and reports the median observed power change for reception scans. Comparisons require the same actual frequency grid and requested receiver settings (device index, gain, PPM, scan settings); use the same physical dongle, antenna position/polarization, cable, location and similar time/conditions. **F** places a frequency marker on the nearest measured bin (e.g. 1090 MHz), including the current vs reference reading; **X** clears the reference and marker.
+- **E** exports raw frequency/power observations or imported S11 readings to CSV. Files are stored under `${XDG_DATA_HOME:-$HOME/.local/share}/royal-sdr/antenna-lab/`. Demo mode uses synthetic reception and S11 data (I displays a synthetic S11 profile), and only saves profiles in memory; real file import and export are disabled.
+- **I** imports a local, calibrated NanoVNA (or other VNA) Touchstone 1.x `.s1p` export, with header e.g. `# MHz S RI R 50` (RI, MA or DB supported; 50 ohms only). Display the minimum measured SWR, return loss, impedance, sampled contiguous SWR <= 2 interval around that minimum and approximate reactance-zero crossings. The app does not control the NanoVNA over USB or calibrate it. Calibrate at the antenna connection plane and disconnect the antenna from the radio before using a VNA. Do not transmit into the RTL-SDR or VNA. Files with invalid/non-passive-limit values are rejected; use an appropriate calibrated sweep.
+
+**Reception scan limitations:** ambient signal strength and noise, local propagation, tuner frequency response, gain and interference all affect the result. The strongest observed bin is **not** the antenna's tuned frequency, antenna gain, calibrated dBm or SWR. Compare known, consistent signal sources at identical settings; a median increase across a band is not proof of better reception (it could be interference). A VNA is needed for direct complex impedance measurements; a calibrated noise source and RF bridge could support scalar return-loss measurements in a future version. Even low SWR does not prove radiating efficiency.
+
+The terminal graph preserves strong reception peaks or S11 match dips when compressing bins for display. The sample grid and full values are retained in JSON and CSV. Hardware reception and analyzer imports still need physical validation.
+
+### Morse Decoder
+
+Open menu **9**. Receive-only International Morse code to text. Set the actual carrier frequency with **F** (MHz), the expected audible tone with **T** (300–1500 Hz, default 700 Hz), character speed with **V** (5–35 WPM, default 18) and the tone level threshold with **G** (-90 to -10 dBFS, default -55). Stop with Space before changing settings.
+
+| Key | Input / control |
+| --- | --- |
+| S | Start live CW from the RTL-SDR. The backend tunes below the carrier by the selected audio tone using experimental rtl_fm USB demodulation. |
+| A | Explicitly start the default ALSA microphone/line audio input (optional `alsa-utils` / `arecord`). No audio file is saved. |
+| W | Decode a local 16-bit uncompressed PCM WAV (8–96 kHz, mono or stereo; left channel used). |
+| D | Feed a synthetic Morse signal through the decoder, without using radio or audio hardware. |
+| P | Translate pasted dots and dashes, spaces between letters and / between words. |
+| Space | Stop input and retain completed decoded text. |
+| C | Clear the current transcript. |
+| Esc | Return home and release the input. |
+
+For RTL-SDR CW the dongle and driver must support the selected RF frequency. Settings' gain, device index and PPM apply; compatible HF hardware/driver or direct sampling may be needed at HF. Do not transmit into the dongle. Use accurate tuning and choose the appropriate antenna. An FM-only handheld can feed audible modulated Morse to the computer's microphone (A); it is not automatically a true CW/SSB receiver. Use a suitable receive-only audio connection if using a cable.
+
+The decoder uses a pure-Python narrow tone detector with level/contrast gating and debounced timing against the selected speed; it implements standard character timing and basic International Morse letters, numbers and common punctuation ([ITU-R M.1677](https://www.itu.int/rec/R-REC-M.1677-1-200910-I)). It is not an automatic signal finder, audio player, or automatic speed detector. Weak signals, incorrect speed/pitch, noise, nearby signals, drift, irregular spacing and fading can produce wrong or unknown characters; experimental RTL USB demodulation may also admit image signals. Tune/adjust the gate and speed as needed. Text is kept in memory (last 4096 characters) until cleared or the program exits. Demo mode never opens physical inputs or local WAV files.
 
 ### FM / AM / NFM radio
 
@@ -140,7 +174,7 @@ Optional USB GPS: install `gpsd gpsd-clients` (Debian/Ubuntu), connect a GNSS re
 
 The app scans local access-point BSSIDs using nmcli and sends up to 20 distinct globally administered access-point MAC addresses over HTTPS to [beaconDB](https://beacondb.net/). Signal percentages are used only to rank the access points. No SSIDs, passwords, or GPS coordinates are included in that request. The provider receives your IP address as part of the connection; see its [privacy notice](https://beacondb.net/privacy/). Wi-Fi lookup is opt-in per session, requires internet, and does not run continuously or submit training data. The app requests no IP/cell fallback and rejects explicitly marked fallback results and reported accuracy worse than 10 km. The display shows the provider's estimated accuracy; this is not a guaranteed error bound. Coverage varies and a Wi-Fi fix is not guaranteed. If unavailable, use manual location. Demo mode simulates both GPS and Wi-Fi without accessing hardware or the network.
 
-The first real lookup downloads the worldwide [OurAirports public-domain data](https://ourairports.com/data/) over HTTPS. The parsed directory is cached in `${XDG_CACHE_HOME:-~/.cache}/royal-sdr/airband.json` (main) or `royal-sdr-testing/airband.json` under the same cache root (testing); subsequent searches using manual coordinates, GPS, cached airport codes or cached geography work offline. Coordinates are not sent to the airport directory provider or saved to disk by Royal SDR; Wi-Fi positioning separately shares access-point identifiers as described above. The download host can see ordinary network metadata such as IP address. Demo mode uses synthetic channels without GPS, network or SDR hardware.
+The first real lookup downloads the worldwide [OurAirports public-domain data](https://ourairports.com/data/) over HTTPS. The parsed directory is cached in `${XDG_CACHE_HOME:-~/.cache}/royal-sdr/airband.json` (main); subsequent searches using manual coordinates, GPS, cached airport codes or cached geography work offline. Coordinates are not sent to the airport directory provider or saved to disk by Royal SDR; Wi-Fi positioning separately shares access-point identifiers as described above. The download host can see ordinary network metadata such as IP address. Demo mode uses synthetic channels without GPS, network or SDR hardware.
 
 Only civil VHF voice entries from 118 MHz inclusive to 137 MHz exclusive are shown. Frequency values are used as supplied; 8.33 kHz channel-designator conversion is not implemented. Directory coverage and accuracy vary; airport distance is not reception range. Not an authoritative aviation source or suitable for navigation or safety-critical use. Observe local laws regarding reception and disclosure. The receiver is receive-only.
 
@@ -178,7 +212,7 @@ B chooses FM broadcast, airband, weather, VHF amateur or UHF amateur. C enters c
 
 ### Settings
 
-Device index (default 0), gain, oscillator PPM correction, HF reception mode. Gain `auto` uses the backend default (ADS-B decoders often default to maximum gain). Settings and stations are stored at `${XDG_CONFIG_HOME:-~/.config}/royal-sdr/settings.json` (main) or `royal-sdr-testing/settings.json` under the same configuration root (testing).
+Device index (default 0), gain, oscillator PPM correction, HF reception mode. Gain `auto` uses the backend default (ADS-B decoders often default to maximum gain). Settings and stations are stored at `${XDG_CONFIG_HOME:-~/.config}/royal-sdr/settings.json` (main).
 
 ## Hardware notes
 

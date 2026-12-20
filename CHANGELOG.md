@@ -2,6 +2,14 @@
 
 - Channel maintenance: offer four active builds (main, main-testing, kitty-main, kitty-testing), with independent launchers and storage. Kitty development targets kitty-testing before promotion to kitty-main.
 
+## 1.12.26.2 - 2026-12-20
+
+- Promote the GNOME/native testing branch's validated feature set to the stable branch.
+- Add Antenna Lab: fixed-gain reception profiles, saved comparisons, CSV export and offline calibrated S11 analysis.
+- Add Morse Decoder: receive-only RTL-SDR CW, optional ALSA audio input, PCM WAV, typed Morse and synthetic test input.
+- Preserve separate stable/testing settings, launchers and storage. Keep the native build lightweight and photo-free.
+- Both source testing branches passed GitHub CI before promotion. Physical RF validation remains subject to hardware reception conditions.
+
 ## Installer / channel maintenance
 
 - Offer separate GNOME stable, GNOME testing and Kitty builds without changing stable receiver features.
