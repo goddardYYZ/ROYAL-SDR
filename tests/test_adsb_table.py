@@ -10,14 +10,15 @@ from royal_sdr import App
 class CombinedTableTests(unittest.TestCase):
     def test_all_columns_fit_at_supported_widths(self):
         expected={"ICAO","CALLSIGN","AIRLINE","TYPE","ROUTE",
-                  "ALT(ft)","SPD(kt)","TRACK","LAT","LON","AGE","LAST SEEN"}
+                  "ALT(ft)","SPD(kt)","LAT","LON","AGE","LAST SEEN"}
         for width in range(78,241):
             groups=radar.table_columns(width)
             self.assertEqual({name for group in groups for name,_ in group},expected)
+            self.assertEqual([name for group in groups for name,_ in group][-2:],["LAST SEEN","AGE"])
             for group in groups:
                 self.assertLessEqual(len(radar.table_line(group)),width-4)
                 self.assertLessEqual(len(radar.table_line(group,{name:"X"*200 for name in expected})),width-4)
-            self.assertEqual(len(groups),2 if width<112 else 1)
+            self.assertEqual(len(groups),2 if width<106 else 1)
 
     def test_conditional_distance_columns(self):
         for width in range(78,241):
@@ -25,7 +26,9 @@ class CombinedTableTests(unittest.TestCase):
                 groups=radar.table_columns(width,enabled)
                 labels={label for group in groups for label,_ in group}
                 self.assertEqual("DIST(km)" in labels,enabled)
-                self.assertEqual(len(groups),2 if width<(121 if enabled else 112) else 1)
+                self.assertNotIn("TRACK",labels)
+                self.assertEqual([label for group in groups for label,_ in group][-2:],["LAST SEEN","AGE"])
+                self.assertEqual(len(groups),2 if width<(115 if enabled else 106) else 1)
                 for group in groups:
                     self.assertLessEqual(len(radar.table_line(group)),width-4)
         a=dict(hex="abc123",lat=0,lon=1,seen=2)
@@ -64,7 +67,7 @@ class CombinedTableTests(unittest.TestCase):
         vals=radar.table_values(a,d)
         self.assertEqual(vals,{"ICAO":"c01234","CALLSIGN":"ACA123",
                                "AIRLINE":"Air Canada","TYPE":"B789","ROUTE":"YYZ-YVR",
-                               "ALT(ft)":"35000","SPD(kt)":"482","TRACK":"285",
+                               "ALT(ft)":"35000","SPD(kt)":"482",
                                "LAT":"43.682","LON":"-79.631","AGE":"0.2s","LAST SEEN":"14/NOV/2023"})
         vals=radar.table_values(dict(hex="c01234",altitude="ground",speed=0),{})
         self.assertEqual(vals["ALT(ft)"],"ground")
@@ -89,13 +92,17 @@ class CombinedTableTests(unittest.TestCase):
                 lines=[call.args[2] for call in app.put.call_args_list]
                 combined=" ".join(lines)
                 for value in ("12,345","c01234","ACA123","Air Canada","B789","YYZ-YVR",
-                              "35000","482","285","43.682","-79.631","0.2s","LAST SEEN","14/NOV/2023"):
+                              "35000","482","43.682","-79.631","0.2s","LAST SEEN","14/NOV/2023"):
                     self.assertIn(value,combined)
                 self.assertNotIn("AC123~",combined)
                 self.assertNotIn("FLIGHT",combined)
+                self.assertNotIn("TRACK",combined)
+                self.assertNotIn("285",combined)
                 rows=[call for call in app.put.call_args_list if len(call.args)==6 and call.args[5]]
                 self.assertEqual(len(rows),2 if width==78 else 1)
                 self.assertTrue(all(len(call.args[2])<=width-4 for call in rows))
+                self.assertTrue(rows[-1].args[2].rstrip().endswith("0.2s"))
+                self.assertTrue(rows[-1].args[2].rstrip().endswith("14/NOV/2023   0.2s"))
                 self.assertEqual(app.radar_selected,"c01234")
 
 
