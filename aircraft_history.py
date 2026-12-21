@@ -114,6 +114,12 @@ CREATE TABLE IF NOT EXISTS encounters (
  callsign TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS encounter_recency ON encounters(address,last_event DESC,id DESC);
+CREATE TABLE IF NOT EXISTS sighting_dates (
+ address TEXT NOT NULL REFERENCES aircraft(address) ON DELETE CASCADE,
+ day TEXT NOT NULL,
+ first_seen REAL NOT NULL, last_seen REAL NOT NULL,
+ PRIMARY KEY(address,day)
+);
 """
 
 
@@ -126,7 +132,9 @@ def latest(a,b):
 
 
 class HistoryDB:
-    """One aircraft summary and one record per encounter separated by 5 min.
+    """One aircraft summary, one record per encounter, one per UTC date.
+
+    Encounters are separated by gaps of at least five minutes.
 
     Sampling repeated decoder snapshots cannot advance the measured last seen
     timestamp or create duplicate encounters. Missing ages remain NULL.
@@ -145,11 +153,28 @@ class HistoryDB:
             db.row_factory=sqlite3.Row
             db.execute('PRAGMA foreign_keys=ON')
             db.executescript(SCHEMA)
+            self._migrate_dates(db)
             self.conn=db
             return db
         except BaseException:
             db.close()
             raise
+
+    def _migrate_dates(self,db):
+        """Seed the new date log from all known legacy reception endpoints."""
+        if db.execute('PRAGMA user_version').fetchone()[0]>=1: return
+        with db:
+            db.execute("""INSERT OR IGNORE INTO sighting_dates(address,day,first_seen,last_seen)
+                SELECT address,day,MIN(stamp),MAX(stamp) FROM (
+                    SELECT address,stamp,strftime('%Y-%m-%d',CAST(stamp AS INTEGER),'unixepoch') AS day
+                    FROM (
+                        SELECT address,first_seen AS stamp FROM aircraft
+                        UNION ALL SELECT address,last_seen FROM aircraft
+                        UNION ALL SELECT address,first_seen FROM encounters
+                        UNION ALL SELECT address,last_seen FROM encounters
+                    ) WHERE stamp IS NOT NULL
+                ) WHERE day IS NOT NULL GROUP BY address,day""")
+            db.execute('PRAGMA user_version=1')
 
     def close(self):
         if self.conn is not None:
@@ -158,10 +183,13 @@ class HistoryDB:
 
     def record(self,rows,stamp):
         if stamp is None or stamp==self.last_snapshot: return 0
-        obs={}
+        obs={}; heard_rows=[]; first_heard={}
         for raw in rows:
             o=observation(raw,stamp)
             if o is None: continue
+            if o['seen'] is not None:
+                heard_rows.append(o)
+                first_heard[o['address']]=earliest(first_heard.get(o['address']),o['seen'])
             old=obs.get(o['address'])
             if old is None or (o['seen'] is not None and old['seen'] is None) or (
                     (o['seen'] is None)==(old['seen'] is None) and o['event']>old['event']):
@@ -172,18 +200,43 @@ class HistoryDB:
         db=self.open()
         with db:
             for o in obs.values():
-                self._record_one(db,o)
+                self._record_one(db,o,first_heard.get(o['address']))
+            # Preserve every measured UTC date, even for delayed/cache rows.
+            for o in heard_rows:
+                self._record_date(db,o['address'],o['seen'])
         self.last_snapshot=stamp
         return len(obs)
 
-    def _record_one(self,db,o):
+    def _record_date(self,db,address,stamp):
+        try: day=dt.datetime.fromtimestamp(int(stamp),dt.timezone.utc).date().isoformat()
+        except (ValueError,TypeError,OverflowError,OSError): return
+        db.execute("""INSERT INTO sighting_dates(address,day,first_seen,last_seen) VALUES(?,?,?,?)
+            ON CONFLICT(address,day) DO UPDATE SET
+            first_seen=MIN(sighting_dates.first_seen,excluded.first_seen),
+            last_seen=MAX(sighting_dates.last_seen,excluded.last_seen)""",(address,day,stamp,stamp))
+
+    def first_seen_dates(self,addresses):
+        """Batch lookup from the persisted aircraft summary, not the live age."""
+        keys=sorted({text_field(addr,12).lower() for addr in addresses})
+        keys=[addr for addr in keys if ADDRESS.fullmatch(addr)]
+        if not keys: return {}
+        db=self.open()
+        result={}
+        for start in range(0,len(keys),900):
+            batch=keys[start:start+900]
+            placeholders=','.join('?' for _ in batch)
+            result.update((r['address'],r['first_seen']) for r in db.execute(
+                'SELECT address,first_seen FROM aircraft WHERE address IN ('+placeholders+')',batch))
+        return result
+
+    def _record_one(self,db,o,first_heard):
         address=o['address']; event=o['event']; heard=o['seen']; observed=o['observed']
         prev=db.execute('SELECT * FROM aircraft WHERE address=?',(address,)).fetchone()
         if prev is None:
             db.execute("""INSERT INTO aircraft(address,first_seen,last_seen,first_observed,last_observed,last_event,
                 encounters,callsign,registration,type_code,altitude,speed,lat,lon,pos_seen)
                 VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?,?,?)""",
-                (address,heard,heard,observed,observed,event,o['callsign'],o['registration'],o['type_code'],
+                (address,first_heard,heard,observed,observed,event,o['callsign'],o['registration'],o['type_code'],
                  o['altitude'],o['speed'],o['lat'],o['lon'],o['pos_seen']))
             self._new_encounter(db,o)
             return
@@ -193,7 +246,7 @@ class HistoryDB:
             # Preserve the measured extrema without rewinding encounter state.
             if heard is not None:
                 db.execute('UPDATE aircraft SET first_seen=?,last_seen=? WHERE address=?',
-                           (earliest(prev['first_seen'],heard),latest(prev['last_seen'],heard),address))
+                           (earliest(prev['first_seen'],first_heard),latest(prev['last_seen'],heard),address))
             return
         new_encounter=event-prev['last_event']>=ENCOUNTER_GAP
         lat,lon,pos_seen=prev['lat'],prev['lon'],prev['pos_seen']
@@ -203,7 +256,7 @@ class HistoryDB:
         db.execute("""UPDATE aircraft SET first_seen=?,last_seen=?,first_observed=?,last_observed=?,
             last_event=?,encounters=?,callsign=?,registration=?,type_code=?,altitude=?,speed=?,lat=?,lon=?,pos_seen=?
             WHERE address=?""",
-            (earliest(prev['first_seen'],heard),latest(prev['last_seen'],heard),
+            (earliest(prev['first_seen'],first_heard),latest(prev['last_seen'],heard),
              min(prev['first_observed'],observed),max(prev['last_observed'],observed),
              max(prev['last_event'],event),prev['encounters']+int(new_encounter),
              o['callsign'] or prev['callsign'],o['registration'] or prev['registration'],
@@ -241,12 +294,13 @@ class HistoryDB:
                         params+(limit,offset)).fetchall()
         return total,offset,[dict(r) for r in rows]
 
-    def detail(self,address,offset=0,limit=20):
+    def detail(self,address,offset=0,limit=20,daily=False):
         db=self.open()
         row=db.execute('SELECT * FROM aircraft WHERE address=?',(address,)).fetchone()
-        count=db.execute('SELECT COUNT(*) FROM encounters WHERE address=?',(address,)).fetchone()[0]
+        table,order=('sighting_dates','day DESC') if daily else ('encounters','last_event DESC,id DESC')
+        count=db.execute('SELECT COUNT(*) FROM '+table+' WHERE address=?',(address,)).fetchone()[0]
         offset=min(max(0,offset),max(0,count-1))
-        rows=db.execute('SELECT * FROM encounters WHERE address=? ORDER BY last_event DESC,id DESC LIMIT ? OFFSET ?',
+        rows=db.execute('SELECT * FROM '+table+' WHERE address=? ORDER BY '+order+' LIMIT ? OFFSET ?',
                         (address,limit,offset)).fetchall()
         return (dict(row) if row else None),count,offset,[dict(r) for r in rows]
 
@@ -256,7 +310,7 @@ class HistoryPage:
     def __init__(self,app,path=None):
         self.a=app; self.db=HistoryDB(app.demo,path)
         self.query=''; self.offset=0; self.selected=0; self.rows=[]; self.total=0
-        self.detail_address=None; self.detail_row=None; self.detail_rows=[]; self.detail_total=0; self.detail_offset=0
+        self.detail_address=None; self.show_dates=False; self.detail_row=None; self.detail_rows=[]; self.detail_total=0; self.detail_offset=0
         self.error=''; self.retry_at=0; self.status='Recording locally while ADS-B is running.'
 
     def capture(self,rows,stamp):
@@ -269,6 +323,15 @@ class HistoryPage:
             self.error='History write failed: '+str(e)
             self.retry_at=time.monotonic()+5
 
+    def first_seen_dates(self,addresses):
+        if time.monotonic()<self.retry_at: return {}
+        try:
+            return self.db.first_seen_dates(addresses)
+        except (OSError,sqlite3.Error,ValueError) as e:
+            self.error='History read failed: '+str(e)
+            self.retry_at=time.monotonic()+5
+            return {}
+
     def close(self):
         try: self.db.close()
         except sqlite3.Error: pass
@@ -277,14 +340,14 @@ class HistoryPage:
         return max(1,self.a.s.getmaxyx()[0]-(19 if detail else 15))
 
     def open(self):
-        self.detail_address=None; self.offset=0; self.selected=0
+        self.detail_address=None; self.show_dates=False; self.offset=0; self.selected=0
         self.refresh()
 
     def refresh(self):
         try:
             if self.detail_address:
                 self.detail_row,self.detail_total,self.detail_offset,self.detail_rows=self.db.detail(
-                    self.detail_address,self.detail_offset,self.capacity(True))
+                    self.detail_address,self.detail_offset,self.capacity(True),daily=self.show_dates)
             else:
                 self.total,self.offset,self.rows=self.db.page(self.query,self.offset,self.capacity())
                 self.selected=min(max(0,self.selected),max(0,len(self.rows)-1))
@@ -294,7 +357,7 @@ class HistoryPage:
 
     def back(self):
         if self.detail_address:
-            self.detail_address=None; self.refresh()
+            self.detail_address=None; self.show_dates=False; self.refresh()
             return True
         return False
 
@@ -302,7 +365,8 @@ class HistoryPage:
         a=self.a; h,w=a.s.getmaxyx()
         if self.detail_address:
             row=self.detail_row or {}
-            a.header('AIRCRAFT HISTORY / ENCOUNTERS','UTC | Past local observations, not live flight data')
+            a.header('AIRCRAFT HISTORY / DATES' if self.show_dates else 'AIRCRAFT HISTORY / ENCOUNTERS',
+                     'UTC | Past local observations, not live flight data')
             a.put(6,3,f"{self.detail_address.upper()} | {row.get('callsign') or '-'} | {row.get('registration') or '-'} | {row.get('type_code') or '-'}",'gold',True)
             a.put(7,3,'First seen '+utc(row.get('first_seen'),True)+' | Last seen '+utc(row.get('last_seen'),True))
             a.put(8,3,'First listed '+utc(row.get('first_observed'),True)+' | Last listed '+utc(row.get('last_observed'),True),'muted')
@@ -310,11 +374,19 @@ class HistoryPage:
             a.put(9,3,'Last reported altitude '+(alt+' ft' if alt not in ('ground','-') else alt)+' | Speed '+(str(row['speed'])+' kt' if row.get('speed') is not None else '-'))
             if row.get('lat') is not None and row.get('lon') is not None:
                 a.put(10,3,f"Last position {row['lat']:.3f}, {row['lon']:.3f} | {utc(row.get('pos_seen'),True)} UTC",'muted')
-            a.put(11,3,f'Encounters {self.detail_offset+1 if self.detail_rows else 0}–{self.detail_offset+len(self.detail_rows)} / {self.detail_total} | 5 min separation','gold')
-            a.put(12,3,f"{'CALLSIGN':<17} {'FIRST SEEN (UTC)':<19} {'LAST SEEN (UTC)':<19}",'muted')
-            for i,r in enumerate(self.detail_rows[:self.capacity(True)]):
-                a.put(13+i,3,f"{(r['callsign'] or '-')[:17]:<17} {utc(r['first_seen'],True):<19} {utc(r['last_seen'],True):<19}")
-            a.hint('↑↓/PgUp/PgDn More encounters | R Refresh | Esc History')
+            if self.show_dates:
+                a.put(11,3,f'Dates {self.detail_offset+1 if self.detail_rows else 0}–{self.detail_offset+len(self.detail_rows)} / {self.detail_total} | One row per UTC day','gold')
+                a.put(12,3,f"{'DATE (UTC)':<14} {'FIRST SEEN (UTC)':<19} {'LAST SEEN (UTC)':<19}",'muted')
+                for i,r in enumerate(self.detail_rows[:self.capacity(True)]):
+                    a.put(13+i,3,f"{utc_date(r['first_seen']):<14} {utc(r['first_seen']):<19} {utc(r['last_seen']):<19}")
+                if not self.detail_rows: a.put(13,3,'No measured reception dates yet.','muted')
+                a.hint('↑↓/PgUp/PgDn More dates | D Encounters | R Refresh | Esc History')
+            else:
+                a.put(11,3,f'Encounters {self.detail_offset+1 if self.detail_rows else 0}–{self.detail_offset+len(self.detail_rows)} / {self.detail_total} | 5 min separation','gold')
+                a.put(12,3,f"{'CALLSIGN':<17} {'FIRST SEEN (UTC)':<19} {'LAST SEEN (UTC)':<19}",'muted')
+                for i,r in enumerate(self.detail_rows[:self.capacity(True)]):
+                    a.put(13+i,3,f"{(r['callsign'] or '-')[:17]:<17} {utc(r['first_seen'],True):<19} {utc(r['last_seen'],True):<19}")
+                a.hint('↑↓/PgUp/PgDn More | D Dates | R Refresh | Esc History')
         else:
             a.header('AIRCRAFT HISTORY','Local receiver archive | Unique addresses | UTC')
             a.put(6,3,f'{self.total:,} matching aircraft | {self.offset+1 if self.rows else 0}–{self.offset+len(self.rows)} | Search: {self.query or "all"}','gold',True)
@@ -331,7 +403,10 @@ class HistoryPage:
         a=self.a
         if k=='r': self.refresh(); return
         if self.detail_address:
-            if k in (curses.KEY_UP,curses.KEY_PPAGE):
+            if k=='d':
+                self.show_dates=not self.show_dates; self.detail_offset=0
+                self.detail_rows=[]; self.detail_total=0; self.refresh()
+            elif k in (curses.KEY_UP,curses.KEY_PPAGE):
                 self.detail_offset=max(0,self.detail_offset-self.capacity(True));self.refresh()
             elif k in (curses.KEY_DOWN,curses.KEY_NPAGE) and self.detail_offset+len(self.detail_rows)<self.detail_total:
                 self.detail_offset+=self.capacity(True);self.refresh()
@@ -344,7 +419,7 @@ class HistoryPage:
             self.query='';self.offset=0;self.selected=0;self.refresh()
         elif k in ('\n','\r',curses.KEY_ENTER) and self.rows:
             self.detail_address=self.rows[self.selected]['address']
-            self.detail_offset=0;self.refresh()
+            self.show_dates=False; self.detail_offset=0;self.refresh()
         elif k in (curses.KEY_DOWN,curses.KEY_NPAGE):
             if k==curses.KEY_DOWN and self.selected+1<len(self.rows):
                 self.selected+=1

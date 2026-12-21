@@ -54,6 +54,65 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(encounters[1]['last_seen'],STAMP+59)
             db.close()
 
+    def test_daily_sightings_across_midnight_and_restarts(self):
+        midnight=dt.datetime(2026,12,20,tzinfo=dt.timezone.utc).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            dbpath=Path(tmp)/'archive.sqlite3'
+            db=history.HistoryDB(path=dbpath)
+            # Two decoded rows on different UTC dates in the same snapshot.
+            db.record([dict(hex='ABC123',seen=2),dict(hex='abc123',seen=0)],midnight+1)
+            db.record([dict(hex='abc123',seen=0)],midnight+20)
+            db.record([dict(hex='abc123',seen=22)],midnight+21)
+            db.record([dict(hex='abc123',seen=0)],midnight+30)
+            craft,count,_,dates=db.detail('abc123',daily=True)
+            self.assertEqual(count,2)
+            self.assertEqual(craft['encounters'],1)
+            self.assertEqual(craft['first_seen'],midnight-1)
+            self.assertEqual(craft['last_seen'],midnight+30)
+            self.assertEqual([(r['day'],r['first_seen'],r['last_seen']) for r in dates],
+                             [('2026-12-20',midnight+1,midnight+30),
+                              ('2026-12-19',midnight-1,midnight-1)])
+            db.close()
+            db=history.HistoryDB(path=dbpath)
+            db.record([dict(hex='abc123',seen=0)],midnight+86400)
+            self.assertEqual(db.first_seen_dates(['ABC123','ffff00','bad']),{'abc123':midnight-1})
+            craft,count,_,dates=db.detail('abc123',daily=True)
+            self.assertEqual(count,3)
+            self.assertEqual(craft['encounters'],2)
+            self.assertEqual([r['day'] for r in dates],['2026-12-21','2026-12-20','2026-12-19'])
+            self.assertEqual(db.detail('abc123',offset=1,limit=1,daily=True)[3][0]['day'],'2026-12-20')
+            self.assertEqual(db.detail('abc123')[1],2)
+            db.close()
+
+    def test_migrate_legacy_endpoints_without_inventing_missing_days(self):
+        old=dt.datetime(2026,12,10,12,tzinfo=dt.timezone.utc).timestamp()
+        far=old+5*86400; later=old+10*86400
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'old.sqlite3'
+            conn=sqlite3.connect(path)
+            conn.executescript(history.SCHEMA.split('CREATE TABLE IF NOT EXISTS sighting_dates')[0])
+            conn.execute("""INSERT INTO aircraft(address,first_seen,last_seen,first_observed,last_observed,last_event,encounters)
+                VALUES(?,?,?,?,?,?,?)""",('abcdef',old,later,old,later,later,2))
+            for first,last in ((old,far),(later,later)):
+                conn.execute("""INSERT INTO encounters(address,first_event,last_event,first_seen,last_seen,first_observed,last_observed)
+                VALUES(?,?,?,?,?,?,?)""",('abcdef',first,last,first,last,first,last))
+            conn.commit();conn.close()
+            db=history.HistoryDB(path=path)
+            self.assertEqual(db.first_seen_dates(['ABCDEF']),{'abcdef':old})
+            craft,count,_,dates=db.detail('abcdef',daily=True)
+            self.assertEqual(count,3)
+            self.assertEqual([r['day'] for r in dates],['2026-12-20','2026-12-15','2026-12-10'])
+            self.assertEqual(db.detail('abcdef')[1],2)
+            self.assertEqual(craft['last_seen'],later)
+            self.assertEqual(db.open().execute('PRAGMA user_version').fetchone()[0],1)
+            db.close()
+            # Reopening is idempotent and retains subsequent daily sightings.
+            db=history.HistoryDB(path=path)
+            db.record([dict(hex='abcdef',seen=0)],later+86400)
+            self.assertEqual(db.detail('abcdef',daily=True)[1],4)
+            self.assertEqual(db.first_seen_dates(['abcdef']),{'abcdef':old})
+            db.close()
+
     def test_unknown_age_and_duplicate_rows(self):
         db=history.HistoryDB(demo=True)
         db.record([dict(hex='abcdef',seen=4,flight='OLD'),
@@ -65,10 +124,12 @@ class ArchiveTests(unittest.TestCase):
         craft,_,_,_=db.detail('abcdef')
         self.assertEqual(craft['last_seen'],STAMP-1)
         self.assertEqual(craft['callsign'],'NEW')
+        self.assertEqual(craft['first_seen'],STAMP-4)
         craft,_,_,_=db.detail('123456')
         self.assertIsNone(craft['first_seen'])
         self.assertIsNone(craft['last_seen'])
         self.assertEqual(craft['first_observed'],STAMP)
+        self.assertEqual(db.detail('123456',daily=True)[1],0)
         db.record([dict(hex='123456',seen=1)],STAMP+1)
         craft,_,_,_=db.detail('123456')
         self.assertEqual(craft['first_seen'],STAMP)
@@ -172,6 +233,15 @@ class AppHistoryTests(unittest.TestCase):
         self.assertEqual(page.detail_address,'123456')
         page.draw()
         self.assertIn('ENCOUNTERS',self.app.header.call_args.args[0])
+        self.app.key('d')
+        self.assertTrue(page.show_dates)
+        self.assertEqual(page.detail_total,1)
+        page.draw()
+        self.assertIn('DATES',self.app.header.call_args.args[0])
+        self.assertTrue(any('14/NOV/2023' in call.args[2] for call in self.app.put.call_args_list))
+        self.app.key('d')
+        self.assertFalse(page.show_dates)
+        self.assertEqual(page.detail_total,1)
         self.app.key('\x1b')
         self.assertIsNone(page.detail_address)
         self.app.key('\x1b')
@@ -198,6 +268,13 @@ class AppHistoryTests(unittest.TestCase):
         with patch.object(page.db,'record',side_effect=sqlite3.OperationalError('database locked')):
             page.capture([{'hex':'abcdef'}],STAMP)
         self.assertIn('database locked',page.error)
+        self.assertEqual(self.app.b.mode,'adsb')
+
+    def test_history_lookup_error_keeps_receiver_alive(self):
+        page=self.app.air_history
+        with patch.object(page.db,'first_seen_dates',side_effect=sqlite3.OperationalError('database locked')):
+            self.assertEqual(page.first_seen_dates(['abcdef']),{})
+        self.assertIn('History read failed',page.error)
         self.assertEqual(self.app.b.mode,'adsb')
 
     def test_list_does_not_overlap_footer(self):

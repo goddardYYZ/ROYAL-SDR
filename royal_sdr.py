@@ -955,7 +955,7 @@ class App:
 
     def adsb(self):
         if self.radar_view: self.radar_page(); return
-        self.header('AIR TRAFFIC / ADS-B','1090 MHz | Local messages / database enrichment | Last seen UTC')
+        self.header('AIR TRAFFIC / ADS-B','1090 MHz | Local messages / database enrichment | First seen UTC')
         aircraft=self.radar_snapshot()
         index=adsb_radar.selected_index(aircraft,self.radar_selected)
         self.radar_selected=aircraft[index]['hex'] if aircraft else None
@@ -972,8 +972,12 @@ class App:
         for j,group in enumerate(columns):
             self.put(9+j,3,adsb_radar.table_line(group),'muted')
         self.line(first-1)
-        for i,a in enumerate(aircraft[start:end],start):
-            values=adsb_radar.table_values(a,self.air_info.details(a),self.radar_center)
+        visible_rows=aircraft[start:end]
+        history=getattr(self,'air_history',None)
+        first_dates=history.first_seen_dates([a['hex'] for a in visible_rows]) if history else {}
+        for i,a in enumerate(visible_rows,start):
+            values=adsb_radar.table_values(dict(a,first_seen_at=first_dates.get(a['hex'].strip().lower())),
+                                         self.air_info.details(a),self.radar_center)
             for j,group in enumerate(columns):
                 self.put(first+(i-start)*len(columns)+j,3,adsb_radar.table_line(group,values),
                          adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)

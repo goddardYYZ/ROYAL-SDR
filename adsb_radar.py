@@ -123,7 +123,7 @@ def sidebar_window(total,index,capacity):
 
 def table_columns(width,show_distance=False):
     """Fit all identity and telemetry fields, using two lines on narrow screens."""
-    telemetry=(("ALT(ft)",7),("SPD(kt)",7),("LAT",8),("LON",9),("LAST SEEN",11),("AGE",6))
+    telemetry=(("ALT(ft)",7),("SPD(kt)",7),("LAT",8),("LON",9),("FIRST SEEN",11),("AGE",6))
     identity=(("ICAO",7),("CALLSIGN",8),("AIRLINE",24),("TYPE",5),("ROUTE",9))
     if show_distance:
         telemetry=(("DIST(km)",8),)+telemetry
@@ -150,7 +150,7 @@ def table_values(a,details,center=None):
             "TYPE":details.get("type_code") or "-","ROUTE":details.get("route") or "-",
             "ALT(ft)":field("alt_baro","altitude"),"SPD(kt)":field("gs","speed"),
             "LAT":coord("lat"),"LON":coord("lon"),
-            "LAST SEEN":utc_date(a.get("last_seen_at")),
+            "FIRST SEEN":utc_date(a.get("first_seen_at")),
             "AGE":f"{age:.1f}s" if age is not None else "?"}
     if center is not None:
         distance=airport_distance(a,center)
@@ -160,7 +160,7 @@ def table_values(a,details,center=None):
 
 def table_line(columns,values=None):
     """Bound each field independently so long values cannot hide other columns."""
-    numeric={"DIST(km)","ALT(ft)","SPD(kt)","LAT","LON","AGE","LAST SEEN"}
+    numeric={"DIST(km)","ALT(ft)","SPD(kt)","LAT","LON","AGE","FIRST SEEN"}
     parts=[]
     for label,width in columns:
         value=label if values is None else str(values.get(label,"-"))
