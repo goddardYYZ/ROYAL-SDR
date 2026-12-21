@@ -1,4 +1,5 @@
 import curses
+import datetime as dt
 import os
 from pathlib import Path
 import sqlite3
@@ -116,6 +117,17 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(history.utc(STAMP),'22:13:20')
         self.assertEqual(history.utc(STAMP,True),'2023-11-14 22:13:20')
         self.assertEqual(history.utc(None),'-')
+
+    def test_utc_date_format(self):
+        for month,abbr in enumerate(('JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'),1):
+            stamp=dt.datetime(2026,month,3,23,59,59,tzinfo=dt.timezone.utc).timestamp()
+            self.assertEqual(history.utc_date(stamp),f'03/{abbr}/2026')
+        stamp=dt.datetime(2026,12,20,0,0,0,tzinfo=dt.timezone.utc).timestamp()
+        self.assertEqual(history.utc_date(stamp),'20/DEC/2026')
+        self.assertEqual(history.utc_date(stamp-1),'19/DEC/2026')
+        for value in (None,'invalid',float('nan'),float('inf')):
+            self.assertEqual(history.utc_date(value),'-')
+
 
 
 class AppHistoryTests(unittest.TestCase):

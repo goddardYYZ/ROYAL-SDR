@@ -17,7 +17,7 @@ class CombinedTableTests(unittest.TestCase):
             for group in groups:
                 self.assertLessEqual(len(radar.table_line(group)),width-4)
                 self.assertLessEqual(len(radar.table_line(group,{name:"X"*200 for name in expected})),width-4)
-            self.assertEqual(len(groups),2 if width<110 else 1)
+            self.assertEqual(len(groups),2 if width<112 else 1)
 
     def test_conditional_distance_columns(self):
         for width in range(78,241):
@@ -25,7 +25,7 @@ class CombinedTableTests(unittest.TestCase):
                 groups=radar.table_columns(width,enabled)
                 labels={label for group in groups for label,_ in group}
                 self.assertEqual("DIST(km)" in labels,enabled)
-                self.assertEqual(len(groups),2 if width<(119 if enabled else 110) else 1)
+                self.assertEqual(len(groups),2 if width<(121 if enabled else 112) else 1)
                 for group in groups:
                     self.assertLessEqual(len(radar.table_line(group)),width-4)
         a=dict(hex="abc123",lat=0,lon=1,seen=2)
@@ -65,7 +65,7 @@ class CombinedTableTests(unittest.TestCase):
         self.assertEqual(vals,{"ICAO":"c01234","CALLSIGN":"ACA123",
                                "AIRLINE":"Air Canada","TYPE":"B789","ROUTE":"YYZ-YVR",
                                "ALT(ft)":"35000","SPD(kt)":"482","TRACK":"285",
-                               "LAT":"43.682","LON":"-79.631","AGE":"0.2s","LAST SEEN":"22:13:20"})
+                               "LAT":"43.682","LON":"-79.631","AGE":"0.2s","LAST SEEN":"14/NOV/2023"})
         vals=radar.table_values(dict(hex="c01234",altitude="ground",speed=0),{})
         self.assertEqual(vals["ALT(ft)"],"ground")
         self.assertEqual(vals["SPD(kt)"],"0")
@@ -89,7 +89,7 @@ class CombinedTableTests(unittest.TestCase):
                 lines=[call.args[2] for call in app.put.call_args_list]
                 combined=" ".join(lines)
                 for value in ("12,345","c01234","ACA123","Air Canada","B789","YYZ-YVR",
-                              "35000","482","285","43.682","-79.631","0.2s","LAST SEEN","22:13:20"):
+                              "35000","482","285","43.682","-79.631","0.2s","LAST SEEN","14/NOV/2023"):
                     self.assertIn(value,combined)
                 self.assertNotIn("AC123~",combined)
                 self.assertNotIn("FLIGHT",combined)

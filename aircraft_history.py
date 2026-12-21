@@ -53,6 +53,16 @@ def utc(value,full=False):
     except (ValueError,TypeError,OverflowError,OSError): return '-'
 
 
+def utc_date(value):
+    """Render a reception date with fixed English month abbreviations."""
+    if value is None: return '-'
+    try:
+        day=dt.datetime.fromtimestamp(float(value),dt.timezone.utc)
+        month=('JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC')[day.month-1]
+        return f'{day.day:02d}/{month}/{day.year:04d}'
+    except (ValueError,TypeError,OverflowError,OSError): return '-'
+
+
 def text_field(value,max_length=32):
     if not isinstance(value,str): return ''
     return ''.join(c for c in value.strip() if 32<=ord(c)<127)[:max_length]
