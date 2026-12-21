@@ -4,6 +4,8 @@
 
 ## Unreleased (kitty-testing)
 
+- Add persistent local ADS-B aircraft history with searchable encounters, first and last reception timestamps, and a UTC Last Seen column in the responsive live table (H opens history).
+
 - Add receive-only Morse Decoder: live RTL-SDR CW, optional ALSA audio, PCM WAV input, typed Morse, adjustable pitch/speed/gate and a synthetic demo.
 
 - Add Antenna Lab: three fixed-gain receive-only spectrum sweeps, local named profiles, compatible trace comparisons, CSV export, and offline calibrated 50-ohm Touchstone S11 imports.

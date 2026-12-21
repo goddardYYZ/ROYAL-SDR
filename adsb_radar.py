@@ -1,6 +1,7 @@
 """Local ADS-B radar geometry; no network or receiver dependencies."""
 import math
 from collections import OrderedDict, deque
+from aircraft_history import utc
 
 RANGES = (10, 25, 50, 100, 200)
 EARTH_KM = 6371.0088
@@ -122,13 +123,13 @@ def sidebar_window(total,index,capacity):
 
 def table_columns(width,show_distance=False):
     """Fit all identity and telemetry fields, using two lines on narrow screens."""
-    telemetry=(("ALT(ft)",7),("SPD(kt)",7),("TRACK",5),("LAT",8),("LON",9),("AGE",6))
+    telemetry=(("ALT(ft)",7),("SPD(kt)",7),("TRACK",5),("LAT",8),("LON",9),("AGE",6),("LAST SEEN",9))
     identity=(("ICAO",7),("CALLSIGN",8),("AIRLINE",24),("TYPE",5),("ROUTE",9))
     if show_distance:
         telemetry=(("DIST(km)",8),)+telemetry
     extra=9 if show_distance else 0
-    if width>=100+extra:
-        airline_width=min(40,width-85-extra)
+    if width>=110+extra:
+        airline_width=min(40,width-95-extra)
         identity=(("ICAO",7),("CALLSIGN",8),("AIRLINE",airline_width),("TYPE",5),("ROUTE",9))
         return (identity+telemetry,)
     return (identity,telemetry)
@@ -149,7 +150,8 @@ def table_values(a,details,center=None):
             "TYPE":details.get("type_code") or "-","ROUTE":details.get("route") or "-",
             "ALT(ft)":field("alt_baro","altitude"),"SPD(kt)":field("gs","speed"),
             "TRACK":field("track"),"LAT":coord("lat"),"LON":coord("lon"),
-            "AGE":f"{age:.1f}s" if age is not None else "?"}
+            "AGE":f"{age:.1f}s" if age is not None else "?",
+            "LAST SEEN":utc(a.get("last_seen_at"))}
     if center is not None:
         distance=airport_distance(a,center)
         values["DIST(km)"]=f"{distance:.1f}" if distance is not None else "-"
@@ -158,7 +160,7 @@ def table_values(a,details,center=None):
 
 def table_line(columns,values=None):
     """Bound each field independently so long values cannot hide other columns."""
-    numeric={"DIST(km)","ALT(ft)","SPD(kt)","TRACK","LAT","LON","AGE"}
+    numeric={"DIST(km)","ALT(ft)","SPD(kt)","TRACK","LAT","LON","AGE","LAST SEEN"}
     parts=[]
     for label,width in columns:
         value=label if values is None else str(values.get(label,"-"))
