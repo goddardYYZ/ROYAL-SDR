@@ -4,6 +4,8 @@
 
 ## Unreleased (kitty-testing)
 
+- Add ADS-B Observatory (X): browsable aircraft collection, historical north-up reception coverage from explicitly entered receiver coordinates or recent GPSD fixes only, and persistent monitoring records. Coverage sites remain separate; airport centers and Wi-Fi fixes never contribute to range records.
+
 - Show the earliest archived UTC reception date as First Seen in the live ADS-B table. Preserve encounter history and add a daily sightings log (D in aircraft history details), migrating known dates from existing archives.
 
 - Simplify the live ADS-B table by hiding Track and putting Age after Last Seen; retain track on radar and aircraft details.

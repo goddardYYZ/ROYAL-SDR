@@ -13,6 +13,7 @@ import airband
 import antenna_lab
 import morse_decoder
 import adsb_radar
+import adsb_observatory
 import aircraft_history
 import aircraft_info
 import aircraft_photo
@@ -353,7 +354,7 @@ class Backend:
 
     def aircraft(self):
         if self.demo:
-            aircraft=[dict(hex='DE0001',flight='DEMO101',alt_baro=32000,gs=410,track=82,lat=43.6,lon=-79.7,seen=0.4),dict(hex='DE0002',flight='DEMO202',alt_baro=5500,gs=180,track=270,lat=43.7,lon=-79.5,seen=2.0)]
+            aircraft=[dict(hex='DE0001',flight='DEMO101',t='B789',r='DEMO-1',alt_baro=32000,gs=410,track=82,lat=43.6,lon=-79.7,seen=0.4),dict(hex='DE0002',flight='DEMO202',t='C172',r='DEMO-2',alt_baro=5500,gs=180,track=270,lat=43.7,lon=-79.5,seen=2.0)]
             elapsed=max(0,time.monotonic()-self.started) if self.mode=='adsb' else 0
             for a in aircraft:
                 a['lat'],a['lon']=adsb_radar.destination((a['lat'],a['lon']),a['track'],a['gs']*1.852*elapsed/3600)
@@ -421,6 +422,7 @@ class App:
         self.sat_schedule=None; self.sat_control=None; self.sat_decode_kind=''; self.sat_gallery=[]; self.sat_gallery_sel=0
         self.air_info=aircraft_info.Enrichment(); self.air_info_online=False; self.air_info_queue=queue.Queue(); self.air_info_db_busy=False; self.air_info_tick=0; self.air_info_current=None; self.air_info_live=False; self.radar_messages=None
         self.air_history=aircraft_history.HistoryPage(self)
+        self.observatory=adsb_observatory.ObservatoryPage(self,self.air_history.db)
         self.photo_queue=queue.Queue(); self.photo_pending=False; self.photo_token=0; self.photo_backoff={}; self.photo_next=0
         self.photo_current=None; self.photo_result=None; self.photo_status=''; self.photo_frame=None; self.photo_painted=None
         self.photo_mode=aircraft_photo.terminal_mode(); self.photo_consent=False; self.photo_hex=False; self.photo_return='adsb'
@@ -982,11 +984,11 @@ class App:
                 self.put(first+(i-start)*len(columns)+j,3,adsb_radar.table_line(group,values),
                          adsb_radar.altitude_color(a),False,a['hex']==self.radar_selected)
         if not aircraft: self.put(first,3,'Waiting for aircraft... check antenna, placement and decoder status.','muted')
-        history_error=getattr(getattr(self,'air_history',None),'error','')
+        history_error=getattr(getattr(self,'air_history',None),'error','') or getattr(getattr(self,'observatory',None),'error','')
         self.put(h-5,3,history_error or 'Routes are database estimates | N online U database | Times UTC','red' if history_error else 'muted')
         self.photo_preview(region,aircraft[index] if aircraft else None)
         preview='B Preview '+('ON' if region else 'ON (hidden)' if getattr(self,'photo_preview_on',False) else 'OFF')
-        self.hint('H History M Radar I Info '+preview+' F Photo O Link ↑↓ A Code C Browse R Restart')
+        self.hint('X Observatory H History M Radar I Info '+preview+' F Photo O Link ↑↓ A Code C Browse R Restart')
 
     def air_info_toggle(self):
         if self.demo:
@@ -1698,11 +1700,13 @@ class App:
         threading.Thread(target=worker,daemon=True).start()
 
     def restart_adsb(self):
+        if getattr(self,'observatory',None): self.observatory.restart()
         self.radar_history.clear(); self.radar_sample_at=0
         self.b.adsb()
 
     def update_radar_history(self):
         if self.b.mode!='adsb':
+            if getattr(self,'observatory',None): self.observatory.stop()
             if self.radar_history.tracks: self.radar_history.clear()
             self.radar_sample_at=0
             return
@@ -1725,6 +1729,7 @@ class App:
         if isinstance(aircraft,list):
             # Record every decoded address, not only recent or plotted aircraft.
             self.air_history.capture(aircraft,stamp)
+            if getattr(self,'observatory',None): self.observatory.capture(aircraft,stamp,now)
             self.radar_history.update(aircraft,tick,age)
 
     def radar_snapshot(self):
@@ -1760,7 +1765,7 @@ class App:
         if self.radar_center is None:
             self.put(8,3,'No radar center selected. Press A for an airport code or C to browse.','gold')
             self.put(10,3,'Example: YYZ or CYYZ. The receiver continues collecting locally.','muted')
-            self.hint('H History  A Airport code  C Browse  M Table  R Restart  Esc')
+            self.hint('X Observatory H History A Airport C Browse M Table R Restart Esc')
             return
         aircraft=self.radar_snapshot()
         rows=self.radar_rows(aircraft)
@@ -1863,14 +1868,15 @@ class App:
         else:
             self.put(h-7,3,'No recent aircraft positions within this range.','muted')
             self.put(h-6,3,'Try a larger radius or check the table for unpositioned aircraft.','muted')
-        history_error=getattr(getattr(self,'air_history',None),'error','')
+        history_error=getattr(getattr(self,'air_history',None),'error','') or getattr(getattr(self,'observatory',None),'error','')
         self.put(h-5,3,history_error or f'Rings {self.radar_range/2:g}/{self.radar_range} km | T List | L Callsigns | V Legend | P Trail | E Logs','red' if history_error else 'muted')
         preview='B Preview '+('ON' if region else 'ON (hidden)' if getattr(self,'photo_preview_on',False) else 'OFF')
-        self.hint('H History M Table I Info '+preview+' F Photo O Link A Code C Browse +/- Zoom ↑↓')
+        self.hint('X Observatory H History M Table I Info '+preview+' F Photo O Link A Code C Browse +/- Zoom ↑↓')
 
     def adsb_key(self,k):
         if k=='m': self.radar_view=not self.radar_view
         elif k=='h': self.air_history.open(); self.page='airhistory'
+        elif k=='x': self.observatory.open(); self.page='observatory'
         elif k=='i': self.air_info_open()
         elif k=='b': self.photo_preview_toggle()
         elif k=='f': self.photo_open()
@@ -2054,7 +2060,7 @@ class App:
             self.header('SCAN BANDS','Select a ready-to-use frequency range.')
             for i,(name,lo,hi,step,mode) in enumerate(BANDS): self.put(7+i*2,3,f' {name:<18} {fmt(lo):>14} to {fmt(hi):<14} {mode}', 'select' if i==self.sel else 'white')
             self.hint('↑ ↓ Select   Enter Start scan   Esc Back')
-        else: {'home':self.home,'antenna':self.antenna.draw,'morse':self.morse.draw,'airband':self.air_page,'satellites':self.sat_page,'satgallery':self.sat_gallery_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'airinfo':self.air_info_page,'airhistory':self.air_history.draw,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
+        else: {'home':self.home,'antenna':self.antenna.draw,'morse':self.morse.draw,'airband':self.air_page,'satellites':self.sat_page,'satgallery':self.sat_gallery_page,'airgeo':self.geo_page,'radio':self.radio,'favorites':self.favorites,'adsb':self.adsb,'airinfo':self.air_info_page,'airhistory':self.air_history.draw,'observatory':self.observatory.draw,'scan':self.scan_page,'settings':self.settings,'diag':self.diagnostics,'logs':self.logs}[self.page]()
         target=self.photo_preview_before_refresh()
         self.s.refresh()
         self.photo_preview_after_refresh(target)
@@ -2079,6 +2085,8 @@ class App:
             elif self.page=='airphoto': self.photo_close()
             elif self.page=='airhistory':
                 if not self.air_history.back(): self.page='adsb'
+            elif self.page=='observatory':
+                if not self.observatory.back(): self.page='adsb'
             elif self.page=='airinfo': self.page='adsb'
             elif self.page=='adsb' and self.radar_view:
                 self.radar_view=False
@@ -2120,6 +2128,7 @@ class App:
         elif self.page=='scan': self.scan_key(k)
         elif self.page=='adsb': self.adsb_key(k)
         elif self.page=='airhistory': self.air_history.key(k)
+        elif self.page=='observatory': self.observatory.key(k)
         elif self.page=='airinfo': self.air_info_key(k)
         elif self.page=='airphoto': self.photo_key(k)
         elif self.page=='diag' and k=='t': self.log_return='diag'; self.test()
