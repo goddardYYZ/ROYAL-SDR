@@ -164,7 +164,70 @@ class ObservatoryUITests(unittest.TestCase):
             a.key('\x1b');self.assertEqual(a.page,'adsb')
             self.assertTrue(a.radar_view)
         a.b.mode='';a.update_radar_history()
+        self.assertEqual(o.location.source,'manual')
+        a.page='home';a.update_radar_history()
         self.assertIsNone(o.location)
+    def test_direct_table_shortcuts_and_manual_validation(self):
+        a=self.a;o=a.observatory;a.radar_view=False
+        a.prompt.return_value='43.68 -79.63'
+        with patch('royal_sdr.time.time',return_value=T):
+            a.adsb_key('l')
+            self.assertEqual(a.page,'observatory')
+            self.assertEqual(o.tab,'2')
+            self.assertEqual((o.location.lat,o.location.lon),RX)
+            a.prompt.return_value='not a coordinate'
+            o.key('l')
+            self.assertEqual((o.location.lat,o.location.lon),RX)
+            self.assertIn('Invalid coordinates',o.status)
+            a.key('1')
+            a.prompt.return_value='43.7,-79.6'
+            a.key('l')
+            self.assertEqual(o.tab,'2')
+            self.assertEqual((o.location.lat,o.location.lon),(43.7,-79.6))
+        a.key('\x1b')
+        self.assertEqual(a.page,'adsb')
+        with patch.object(o,'start_gps') as start:
+            a.adsb_key('g')
+            start.assert_called_once()
+        self.assertEqual(a.page,'observatory')
+        self.assertEqual(o.tab,'2')
+
+    def test_location_setup_without_decoder_data_and_pending_gps(self):
+        a=self.a;o=a.observatory;a.page='observatory';o.tab='2'
+        a.b.mode=None
+        with patch('royal_sdr.time.time',return_value=T):
+            o.manual(*RX)
+            a.update_radar_history()
+            o.draw()
+            self.assertIsNotNone(o.location)
+            self.assertTrue(any('location accepted. ADS-B decoder is stopped' in str(c.args[2]) for c in a.put.call_args_list))
+            self.assertEqual(o.store.sites(),[])
+            # GPS events must be applied even before the decoder produces JSON.
+            o.clear_location();o.source='gps';o.gps_pending=True;o.gps_next=float('inf')
+            o.gps_queue.put((o.gps_token,(*RX,T),None))
+            a.update_radar_history()
+            self.assertEqual(o.location.source,'gps')
+            self.assertEqual(o.store.sites(),[])
+            a.b.mode='adsb';a.b.aircraft.return_value={}
+            o.gps_queue.put((o.gps_token,None,'GPSD not running'))
+            a.update_radar_history()
+            self.assertIsNone(o.location)
+            self.assertIn('GPSD not running',o.status)
+            self.assertEqual(o.store.sites(),[])
+
+    def test_coverage_diagnostics_explain_ineligible_samples(self):
+        a=self.a;o=a.observatory;o.tab='2'
+        with patch('royal_sdr.time.time',return_value=T):
+            o.manual(*RX,now=T-1)
+            o.capture([plane(seen_pos=None),plane('abcdef',seen_pos=6)],T,T)
+            self.assertEqual(o.diagnostics['positioned'],2)
+            self.assertEqual(o.diagnostics['missing_age'],1)
+            self.assertEqual(o.diagnostics['stale'],1)
+            self.assertEqual(o.diagnostics['eligible'],0)
+            o.refresh();o.draw()
+            self.assertTrue(any('2 positioned, 0 eligible' in str(c.args[2]) for c in a.put.call_args_list))
+            self.assertEqual(o.store.sites(),[])
+
     def test_gps_expiration_and_failed_fix(self):
         o=self.a.observatory;o.source='gps';o.location=obs.ReceiverLocation('gps',*RX,T-20,T-11)
         self.assertFalse(o.location.usable(T))
@@ -175,6 +238,8 @@ class ObservatoryUITests(unittest.TestCase):
         o.gps_queue.put((o.gps_token,None,'no fix'))
         o.poll_gps()
         self.assertIsNone(o.location)
-        self.assertIn('paused',o.status)
+        self.assertIn('GPS unavailable: no fix',o.status)
+        o.tab='2';o.draw()
+        self.assertTrue(any('GPS unavailable: no fix' in str(c.args[2]) for c in self.a.put.call_args_list))
 
 if __name__=='__main__': unittest.main()

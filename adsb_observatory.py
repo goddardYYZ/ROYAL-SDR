@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import math
 import queue
+import re
 import socket
 import sqlite3
 import threading
@@ -91,29 +92,39 @@ def gps_receiver_fix(timeout=5):
     raise RuntimeError('No recent GPSD fix. Connect GPS or enter receiver coordinates.')
 
 
-def coverage_samples(rows,stamp,location,now):
+def coverage_samples(rows,stamp,location,now,diagnostics=None):
     """Only valid, fresh reported aircraft positions with an eligible receiver fix."""
     if not isinstance(location,ReceiverLocation) or not location.usable(now): return []
     if history.number(stamp) is None or not -1<=now-stamp<=POSITION_MAX_AGE: return []
+    d=diagnostics if diagnostics is not None else {}
     result={}
     for a in rows:
         if not isinstance(a,dict): continue
         ident=history.text_field(a.get('hex'),12).lower()
         if not history.ADDRESS.fullmatch(ident): continue
+        try: lat,lon=radar.position(a.get('lat'),a.get('lon'))
+        except (ValueError,TypeError,OverflowError):
+            d['unpositioned']=d.get('unpositioned',0)+1
+            continue
+        d['positioned']=d.get('positioned',0)+1
         # Derived positions (MLAT/TIS-B) are not direct coverage evidence.
         typ=str(a.get('type','')).lower()
-        if typ.startswith(('mlat','tisb')): continue
-        if any(isinstance(a.get(k),(tuple,list)) and any(v in a[k] for v in ('lat','lon')) for k in ('mlat','tisb')): continue
+        derived=typ.startswith(('mlat','tisb')) or any(isinstance(a.get(k),(tuple,list)) and any(v in a[k] for v in ('lat','lon')) for k in ('mlat','tisb'))
+        if derived:
+            d['derived']=d.get('derived',0)+1; continue
         pos_age=history.number(a.get('seen_pos')); age=history.number(a.get('seen'))
-        if pos_age is None or age is None or not (0<=pos_age<=POSITION_MAX_AGE and 0<=age<=10): continue
+        if pos_age is None or age is None:
+            d['missing_age']=d.get('missing_age',0)+1; continue
+        if not (0<=pos_age<=POSITION_MAX_AGE and 0<=age<=10):
+            d['stale']=d.get('stale',0)+1; continue
         heard=stamp-pos_age
-        if heard<location.since or now-heard>POSITION_MAX_AGE: continue
-        if location.source=='gps' and abs(heard-location.fix_time)>POSITION_MAX_AGE: continue
-        try:
-            lat,lon=radar.position(a.get('lat'),a.get('lon'))
-            distance,bearing=radar.relative((location.lat,location.lon),(lat,lon))
-        except (ValueError,TypeError,OverflowError): continue
-        if not 0<=distance<=MAX_RANGE_KM: continue
+        if heard<location.since or now-heard>POSITION_MAX_AGE:
+            d['stale']=d.get('stale',0)+1; continue
+        if location.source=='gps' and abs(heard-location.fix_time)>POSITION_MAX_AGE:
+            d['stale']=d.get('stale',0)+1; continue
+        distance,bearing=radar.relative((location.lat,location.lon),(lat,lon))
+        if not 0<=distance<=MAX_RANGE_KM:
+            d['outlier']=d.get('outlier',0)+1; continue
         old=result.get(ident)
         if old is None or heard>old['stamp']:
             result[ident]=dict(address=ident,lat=lat,lon=lon,stamp=heard,distance=distance,bearing=bearing,
@@ -175,7 +186,9 @@ class ObservatoryStore:
             if not isinstance(raw,dict): continue
             age=history.number(raw.get('seen')); ident=history.text_field(raw.get('hex'),12).lower()
             if history.ADDRESS.fullmatch(ident) and age is not None and 0<=age<10 and now-stamp+age<10: tracked.add(ident)
-        samples=coverage_samples(rows,stamp,location,now)
+        diagnostics={'stamp':stamp,'tracked':len(tracked)}
+        samples=coverage_samples(rows,stamp,location,now,diagnostics)
+        diagnostics['eligible']=len(samples)
         db=self.db()
         try:
             with db:
@@ -210,6 +223,7 @@ class ObservatoryStore:
             self.reset_location()
             raise
         self.last_snapshot=stamp
+        return diagnostics
 
     def sites(self):
         return [dict(r) for r in self.db().execute('SELECT * FROM coverage_sites ORDER BY id DESC')]
@@ -267,18 +281,22 @@ class ObservatoryPage:
         self.query=''; self.selected=0; self.rare=False; self.stats={}
         self._items_key=None; self._items=[]; self.collection_totals=(0,0)
         self.status='Set receiver coordinates with L or GPS with G.'
-        self.error=''; self.retry=0; self.last_refresh=0
+        self.error=''; self.retry=0; self.last_refresh=0; self.diagnostics={}
 
     def clear_location(self,message='Coverage paused; set GPS or manual coordinates.'):
         self.gps_token+=1; self.gps_pending=False; self.source=None; self.location=None
-        self.store.reset_location(); self.status=message
+        self.store.reset_location(); self.diagnostics={}; self.status=message
 
     def stop(self):
-        if self.source is not None: self.clear_location('Receiver stopped; reselect receiver coordinates.')
+        if self.source is not None: self.clear_location('Left ADS-B; reselect receiver coordinates.')
         self.store.reset_session()
 
+    def decoder_idle(self):
+        # A stopped decoder pauses recording, not receiver-location setup.
+        self.store.reset_session(); self.diagnostics={}
+
     def restart(self):
-        self.store.reset_session()
+        self.store.reset_session(); self.diagnostics={}
 
     def manual(self,lat,lon,now=None):
         lat,lon=radar.position(lat,lon)
@@ -302,7 +320,7 @@ class ObservatoryPage:
             self.gps_pending=False
             if error:
                 self.location=None; self.store.reset_location()
-                self.status='GPS unavailable; coverage paused. '+error
+                self.status='GPS unavailable: '+error
             else:
                 lat,lon,stamp=fix; now=time.time()
                 nearby=(self.location is not None and self.location.usable(now) and
@@ -316,6 +334,10 @@ class ObservatoryPage:
             try:
                 fix=(43.68,-79.63,time.time()) if self.a.demo else gps_receiver_fix()
                 self.gps_queue.put((token,fix,None))
+            except ConnectionRefusedError:
+                self.gps_queue.put((token,None,'GPSD not running; connect a GPS receiver or use L.'))
+            except TimeoutError:
+                self.gps_queue.put((token,None,'GPSD timed out waiting for a recent fix.'))
             except (OSError,RuntimeError,ValueError) as exc:
                 self.gps_queue.put((token,None,str(exc)))
         threading.Thread(target=worker,daemon=True).start()
@@ -324,12 +346,14 @@ class ObservatoryPage:
         self.poll_gps()
         if time.monotonic()<self.retry: return
         try:
-            self.store.capture(rows,stamp,self.location,now)
+            diagnostics=self.store.capture(rows,stamp,self.location,now)
+            if diagnostics is not None: self.diagnostics=diagnostics
             self.error=''
         except (OSError,sqlite3.Error,ValueError,OverflowError) as exc:
             self.error='Observatory write failed: '+str(exc); self.retry=time.monotonic()+5
 
-    def open(self):
+    def open(self,tab=None):
+        if tab is not None: self.tab=tab
         self.detail=None; self.selected=0; self.query=''; self.refresh()
 
     def refresh(self):
@@ -380,13 +404,17 @@ class ObservatoryPage:
         if k in ('1','2','3'):
             self.tab=k;self.detail=None;self.selected=0;self.query='';self.refresh();return
         if k=='r': self.refresh();return
+        if k in ('l','g') and self.tab!='2': self.open('2')
         if self.tab=='2':
             if k=='l':
                 default='' if not self.location else f'{self.location.lat:.6f},{self.location.lon:.6f}'
-                value=self.a.prompt('Actual RECEIVER latitude,longitude (not airport)',default)
+                value=self.a.prompt('Actual receiver latitude, longitude (e.g. 43.68,-79.63)',default)
                 if value is not None:
-                    try: self.manual(*value.split(','));self.refresh()
-                    except (ValueError,TypeError): self.status='Enter valid receiver latitude,longitude.'
+                    try:
+                        parts=re.split(r'[,\s]+',value.strip())
+                        if len(parts)!=2: raise ValueError('Expected two coordinates')
+                        self.manual(*parts);self.refresh()
+                    except (ValueError,TypeError): self.status='Invalid coordinates. L: enter two decimal numbers, lat then lon.'
             elif k=='g': self.start_gps()
             elif k=='c': self.clear_location()
             elif k in ('[',']') and self.sites:
@@ -416,8 +444,8 @@ class ObservatoryPage:
         elif self.tab=='2': self.draw_coverage(h,w)
         else: self.draw_records(h,w)
         status=self.status if self.tab=='2' else 'Local archive | Receiver continues collecting | R Refresh'
-        if self.tab=='2' and self.source=='gps' and (self.location is None or not self.location.usable(time.time())):
-            status='GPS waiting/stale; spatial recording paused. L Manual | C Pause'
+        if self.tab=='2' and self.source=='gps' and self.location is not None and not self.location.usable(time.time()):
+            status='GPS fix expired; spatial recording paused. Waiting for a new fix.'
         a.put(h-5,3,self.error or status,'red' if self.error else 'muted')
 
     def draw_collection(self,h,w):
@@ -445,14 +473,28 @@ class ObservatoryPage:
     def draw_coverage(self,h,w):
         a=self.a;now=time.time()
         active=self.location is not None and self.location.usable(now)
-        status=('ACTIVE '+self.location.source.upper() if active else 'PAUSED (no trusted coordinates)')
-        a.put(7,3,'Coverage '+status+' | Airport center never used','green' if active else 'gold')
-        if active: a.put(8,3,f'Receiver {self.location.lat:.5f}, {self.location.lon:.5f} | GPS fixes expire after 10 s','muted')
+        running=a.b.mode=='adsb'
+        status=('ACTIVE '+self.location.source.upper() if active and running else
+                'ARMED '+self.location.source.upper()+' (decoder stopped)' if active else 'PAUSED (no trusted coordinates)')
+        a.put(7,3,'Coverage '+status+' | Airport center never used','green' if active and running else 'gold')
+        if active: a.put(8,3,f'Receiver {self.location.lat:.5f}, {self.location.lon:.5f} | '+('GPS fix valid' if self.location.source=='gps' else 'Manual coordinates accepted'),'muted')
         else: a.put(8,3,'L Manual coordinates | G GPSD | C Pause | History remains available','muted')
         site=next((s for s in self.sites if s['id']==self.site_id),None)
         if not site:
-            a.put(11,3,'No measured coverage yet. Set actual receiver coordinates first.','gold')
-            a.put(13,3,'Fresh aircraft positions will populate the coverage map automatically.','muted')
+            if not active:
+                a.put(11,3,'No measured coverage yet. L Manual receiver coordinates | G GPSD','gold')
+                a.put(13,3,'Airport and approximate locations are not used.','muted')
+            elif not running:
+                a.put(11,3,'Receiver location accepted. ADS-B decoder is stopped.','gold')
+                a.put(13,3,'Esc returns to ADS-B; press R there to restart the decoder.','muted')
+            else:
+                d=self.diagnostics
+                if not d or now-d.get('stamp',0)>POSITION_MAX_AGE:
+                    a.put(11,3,'Receiver location accepted. Waiting for fresh decoder data.','gold')
+                else:
+                    a.put(11,3,f'Waiting for coverage: {d.get("positioned",0)} positioned, {d.get("eligible",0)} eligible','gold')
+                    a.put(13,3,f'Stale/pre-fix: {d.get("stale",0)} | Missing age: {d.get("missing_age",0)} | Derived: {d.get("derived",0)} | Outlier: {d.get("outlier",0)}','muted')
+                a.put(15,3,'Fresh, measured aircraft positions will populate the map.','muted')
         else:
             current=active and self.store.site is not None and self.store.site['id']==site['id']
             a.put(9,3,f'Site {site["id"]} {site["source"].upper()} {site["lat"]:.4f}, {site["lon"]:.4f} | {len(self.cells)} cells'+(' LIVE' if current else ' HIST'),'gold')

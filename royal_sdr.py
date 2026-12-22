@@ -558,6 +558,7 @@ class App:
         elif index==9: self.page='morse'; self.morse.open()
 
     def go_home(self):
+        if getattr(self,'observatory',None): self.observatory.stop()
         if self.page=='antenna': self.antenna.cancel()
         if self.page=='morse': self.morse.stop()
         if self.sat_record: self.sat_finish()
@@ -988,7 +989,7 @@ class App:
         self.put(h-5,3,history_error or 'Routes are database estimates | N online U database | Times UTC','red' if history_error else 'muted')
         self.photo_preview(region,aircraft[index] if aircraft else None)
         preview='B Preview '+('ON' if region else 'ON (hidden)' if getattr(self,'photo_preview_on',False) else 'OFF')
-        self.hint('X Observatory H History M Radar I Info '+preview+' F Photo O Link ↑↓ A Code C Browse R Restart')
+        self.hint('X Observatory L Receiver G GPS H History M Radar I Info '+preview+' F Photo O Link ↑↓ A Code C Browse R Restart')
 
     def air_info_toggle(self):
         if self.demo:
@@ -1705,8 +1706,16 @@ class App:
         self.b.adsb()
 
     def update_radar_history(self):
+        observatory=getattr(self,'observatory',None)
+        if observatory:
+            adsb_context=(self.b.mode=='adsb' or getattr(self,'page',None) in ('adsb','observatory','airinfo','airhistory','airphoto')
+                          or (getattr(self,'page',None)=='airgeo' and getattr(self,'geo_return',None)=='adsb'))
+            if adsb_context:
+                # GPS configuration/status must work even without valid decoder JSON.
+                observatory.poll_gps()
+                if self.b.mode!='adsb': observatory.decoder_idle()
+            else: observatory.stop()
         if self.b.mode!='adsb':
-            if getattr(self,'observatory',None): self.observatory.stop()
             if self.radar_history.tracks: self.radar_history.clear()
             self.radar_sample_at=0
             return
@@ -1877,6 +1886,8 @@ class App:
         if k=='m': self.radar_view=not self.radar_view
         elif k=='h': self.air_history.open(); self.page='airhistory'
         elif k=='x': self.observatory.open(); self.page='observatory'
+        elif k in ('l','g') and not self.radar_view:
+            self.observatory.open('2'); self.page='observatory'; self.observatory.key(k)
         elif k=='i': self.air_info_open()
         elif k=='b': self.photo_preview_toggle()
         elif k=='f': self.photo_open()
